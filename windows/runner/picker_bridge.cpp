@@ -66,6 +66,56 @@ std::string ClassNameOf(HWND window) {
   return n > 0 ? std::string(name, static_cast<size_t>(n)) : std::string();
 }
 
+// The Windows calls that put the history window back; kusunga::RunRestore
+// gives their order (W5).
+class WinRestorePlatform : public kusunga::RestorePlatform {
+ public:
+  WinRestorePlatform(HWND window, LONG_PTR ex_style, kusunga::Rect rect)
+      : window_(window), ex_style_(ex_style), rect_(rect) {}
+
+  uintptr_t Style() override {
+    return static_cast<uintptr_t>(::GetWindowLongPtr(window_, GWL_STYLE));
+  }
+
+  void SetStyles(uintptr_t style) override {
+    ::SetWindowLongPtr(window_, GWL_STYLE, static_cast<LONG_PTR>(style));
+    ::SetWindowLongPtr(window_, GWL_EXSTYLE, ex_style_);
+  }
+
+  void MoveToSaved() override {
+    ::SetWindowPos(window_, HWND_NOTOPMOST, rect_.left, rect_.top,
+                   rect_.Width(), rect_.Height(),
+                   SWP_NOACTIVATE | SWP_FRAMECHANGED);
+  }
+
+  void Show(kusunga::RestoreShow show) override {
+    switch (show) {
+      case kusunga::RestoreShow::kHide:
+        ::ShowWindow(window_, SW_HIDE);
+        break;
+      case kusunga::RestoreShow::kMinimizedNoActivate:
+        ::ShowWindow(window_, SW_SHOWMINNOACTIVE);
+        break;
+      case kusunga::RestoreShow::kShowNoActivate:
+        ::ShowWindow(window_, SW_SHOWNOACTIVATE);
+        break;
+      case kusunga::RestoreShow::kShowActivate:
+        ::ShowWindow(window_, SW_SHOW);
+        ::SetForegroundWindow(window_);
+        break;
+      case kusunga::RestoreShow::kShowMaximizedActivate:
+        ::ShowWindow(window_, SW_SHOWMAXIMIZED);
+        ::SetForegroundWindow(window_);
+        break;
+    }
+  }
+
+ private:
+  HWND window_;
+  LONG_PTR ex_style_;
+  kusunga::Rect rect_;
+};
+
 }  // namespace
 
 // What the paste flow needs from Windows.
@@ -392,45 +442,20 @@ void PickerBridge::SaveWindow() {
   saved_ = true;
 }
 
-// Puts the style and the position back without showing or activating anything
-// (SetWindowPlacement would show a hidden window and activate it). The caller
-// then shows the window as DecideRestoreShow says.
+// Puts the style and the position back (not with SetWindowPlacement, which
+// would show a hidden window and activate it), then shows or hides the window
+// as DecideRestoreShow says. kusunga::RunRestore gives the order: a window
+// that ends hidden is hidden first, and the style never changes WS_VISIBLE
+// behind Windows' back (W5). Without WS_MINIMIZE / WS_MAXIMIZE: the window is
+// put at its normal rectangle, and those states come from the show command.
 void PickerBridge::RestoreWindow(bool show_manage, bool activate) {
   if (!saved_) return;
-  const bool was_visible = saved_visible_;
-  const bool was_minimised = saved_minimised_;
-  const bool was_maximised = saved_maximised_;
-  // Without WS_MINIMIZE / WS_MAXIMIZE: the window is put at its normal
-  // rectangle first, and those states are applied by the show command below.
-  ::SetWindowLongPtr(
-      window_, GWL_STYLE,
-      static_cast<LONG_PTR>(
-          kusunga::StyleForRestore(static_cast<uintptr_t>(saved_style_))));
-  ::SetWindowLongPtr(window_, GWL_EXSTYLE, saved_ex_style_);
-  const kusunga::Rect& r = saved_rect_;
-  ::SetWindowPos(window_, HWND_NOTOPMOST, r.left, r.top, r.Width(), r.Height(),
-                 SWP_NOACTIVATE | SWP_FRAMECHANGED);
   saved_ = false;
-  switch (kusunga::DecideRestoreShow(was_visible, was_minimised, show_manage,
-                                     activate, was_maximised)) {
-    case kusunga::RestoreShow::kHide:
-      ::ShowWindow(window_, SW_HIDE);
-      break;
-    case kusunga::RestoreShow::kMinimizedNoActivate:
-      ::ShowWindow(window_, SW_SHOWMINNOACTIVE);
-      break;
-    case kusunga::RestoreShow::kShowNoActivate:
-      ::ShowWindow(window_, SW_SHOWNOACTIVATE);
-      break;
-    case kusunga::RestoreShow::kShowActivate:
-      ::ShowWindow(window_, SW_SHOW);
-      ::SetForegroundWindow(window_);
-      break;
-    case kusunga::RestoreShow::kShowMaximizedActivate:
-      ::ShowWindow(window_, SW_SHOWMAXIMIZED);
-      ::SetForegroundWindow(window_);
-      break;
-  }
+  WinRestorePlatform platform(window_, saved_ex_style_, saved_rect_);
+  kusunga::RunRestore(
+      platform, static_cast<uintptr_t>(saved_style_),
+      kusunga::DecideRestoreShow(saved_visible_, saved_minimised_, show_manage,
+                                 activate, saved_maximised_));
 }
 
 void PickerBridge::ApplySmallShape(kusunga::Rect frame, bool no_activate) {

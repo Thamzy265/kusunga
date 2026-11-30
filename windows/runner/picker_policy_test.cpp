@@ -82,6 +82,55 @@ class FakePlatform : public PastePlatform {
   std::string written;
 };
 
+// Window styles (winuser.h).
+constexpr uintptr_t kStyleVisible = 0x10000000;     // WS_VISIBLE
+constexpr uintptr_t kStyleMinimize = 0x20000000;    // WS_MINIMIZE
+constexpr uintptr_t kStyleMaximize = 0x01000000;    // WS_MAXIMIZE
+constexpr uintptr_t kStylePopup = 0x80000000;       // WS_POPUP
+constexpr uintptr_t kStyleOverlapped = 0x00CF0000;  // WS_OVERLAPPEDWINDOW
+
+// A pretend window for putting the history window back (W5), with the Windows
+// rule behind that bug. Only ShowWindow (or SetWindowPos with SWP_SHOWWINDOW
+// or SWP_HIDEWINDOW) puts a window on screen or takes it off. Writing the
+// style only flips WS_VISIBLE: the screen keeps showing what it showed, and
+// Windows goes by the bit from then on. So a window on screen whose bit is
+// cleared gets no paint and no input, and SW_HIDE does nothing to it.
+class FakeRestoreWindow : public RestorePlatform {
+ public:
+  explicit FakeRestoreWindow(uintptr_t start_style)
+      : style(start_style), on_screen((start_style & kStyleVisible) != 0) {}
+
+  uintptr_t style;
+  bool on_screen;
+  // The window took the history frame and size while on screen.
+  bool moved_on_screen = false;
+  std::vector<std::string> log;
+
+  uintptr_t Style() override { return style; }
+  void SetStyles(uintptr_t new_style) override {
+    log.push_back("style");
+    style = new_style;
+  }
+  void MoveToSaved() override {
+    log.push_back("move");
+    if (on_screen) moved_on_screen = true;
+  }
+  void Show(RestoreShow show) override {
+    if (show == RestoreShow::kHide) {
+      log.push_back("hide");
+      if ((style & kStyleVisible) == 0) return;  // hidden already, to Windows
+      style &= ~kStyleVisible;
+      on_screen = false;
+    } else {
+      log.push_back("show");
+      style |= kStyleVisible;
+      on_screen = true;
+    }
+  }
+  // Windows and the screen agree on whether the window shows.
+  bool Agrees() const { return on_screen == ((style & kStyleVisible) != 0); }
+};
+
 int main() {
   // ---- shortcut keys ----
   uint32_t vk = 0;
@@ -273,6 +322,82 @@ int main() {
     Rect m = RectToRestore(false, Rect{0, 0, 1, 1}, Rect{10, 10, 110, 110}, 70, 0);
     CHECK(m.left == 80 && m.top == 10 && m.right == 180 && m.bottom == 110);
     CHECK(n.Width() == 800 && n.Height() == 600);
+  }
+
+  // ---- W5: putting the history window back never leaves it on screen ----
+  {
+    // The style written back keeps the window's own WS_VISIBLE, whatever was
+    // saved; WS_MINIMIZE and WS_MAXIMIZE still go (W3), higher bits stay.
+    CHECK(RestoredStyle(kStyleOverlapped, kStylePopup | kStyleVisible) ==
+          (kStyleOverlapped | kStyleVisible));
+    CHECK(RestoredStyle(kStyleOverlapped | kStyleVisible, kStylePopup) ==
+          kStyleOverlapped);
+    CHECK(RestoredStyle(kStyleOverlapped | kStyleVisible | kStyleMinimize,
+                        kStyleVisible) == (kStyleOverlapped | kStyleVisible));
+    CHECK(RestoredStyle((uintptr_t(1) << 40) | kStyleMaximize, 0) ==
+          (uintptr_t(1) << 40));
+
+    // The picker or the toast, on screen.
+    const uintptr_t kSmallShape = kStylePopup | kStyleVisible;
+
+    // The PM's Windows step: the history window was closed to the tray, then
+    // a pick pasted into Notepad. The picker leaves the screen for real, the
+    // history frame and size are never seen, and the window is the hidden
+    // history window again for the next picker or "Open Kusunga".
+    {
+      FakeRestoreWindow w(kSmallShape);
+      RunRestore(w, kStyleOverlapped,
+                 DecideRestoreShow(false, false, false, false));
+      CHECK(!w.on_screen);
+      CHECK(w.Agrees());
+      CHECK(!w.moved_on_screen);
+      CHECK(w.style == kStyleOverlapped);
+    }
+    // The same restore runs for Esc and a click outside, and when the toast
+    // goes: a history window that was hidden stays hidden, whatever is asked.
+    {
+      FakeRestoreWindow w(kSmallShape);
+      RunRestore(w, kStyleOverlapped, DecideRestoreShow(false, false, true, true));
+      CHECK(!w.on_screen && w.Agrees() && !w.moved_on_screen);
+    }
+    // A pick with the history window on screen hides it as well (the paste
+    // goes to the other app). Its saved WS_VISIBLE is not written onto the
+    // hidden window, and its frame is not seen on the way.
+    {
+      FakeRestoreWindow w(kSmallShape);
+      RunRestore(w, kStyleOverlapped | kStyleVisible,
+                 DecideRestoreShow(true, false, false, false));
+      CHECK(!w.on_screen);
+      CHECK(w.Agrees());
+      CHECK(!w.moved_on_screen);
+      CHECK(w.style == kStyleOverlapped);
+    }
+    // A window that ends hidden is hidden first, then gets its style and place.
+    {
+      FakeRestoreWindow w(kSmallShape);
+      RunRestore(w, kStyleOverlapped, RestoreShow::kHide);
+      CHECK(w.log == (std::vector<std::string>{"hide", "style", "move"}));
+    }
+    // Esc with the history window on screen: it comes back where it was, on
+    // screen, in the same order as before W5 (style, place, show).
+    {
+      FakeRestoreWindow w(kSmallShape);
+      RunRestore(w, kStyleOverlapped | kStyleVisible,
+                 DecideRestoreShow(true, false, true, false));
+      CHECK(w.on_screen && w.Agrees());
+      CHECK(w.style == (kStyleOverlapped | kStyleVisible));
+      CHECK(w.log == (std::vector<std::string>{"style", "move", "show"}));
+    }
+    // A minimised history window is minimised again by the show command; the
+    // style written has no WS_MINIMIZE (W3).
+    {
+      FakeRestoreWindow w(kSmallShape);
+      RunRestore(w, kStyleOverlapped | kStyleVisible | kStyleMinimize,
+                 DecideRestoreShow(true, true, false, false));
+      CHECK(w.on_screen && w.Agrees());
+      CHECK(w.style == (kStyleOverlapped | kStyleVisible));
+      CHECK(w.log == (std::vector<std::string>{"style", "move", "show"}));
+    }
   }
 
   // ---- DPI of the pointer's monitor (W2) ----

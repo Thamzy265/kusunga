@@ -4,7 +4,8 @@
 // The rules of the Windows picker (design note `docs/design/history-picker.md`,
 // "How paste works"), with no Windows dependencies so that they can be tested
 // anywhere (picker_policy_test.cpp). The Windows calls live in
-// picker_bridge.cpp, which only supplies a PastePlatform.
+// picker_bridge.cpp, which only supplies a PastePlatform and a
+// RestorePlatform.
 
 #include <algorithm>
 #include <cmath>
@@ -259,6 +260,54 @@ enum class ShowCommand { kShowNoActivate, kRestore };
 // shape: the toast must not take focus.
 inline ShowCommand ShowCommandToOpenSmallWindow(bool no_activate) {
   return no_activate ? ShowCommand::kShowNoActivate : ShowCommand::kRestore;
+}
+
+// ---- Putting the history window back without leaving it on screen (W5) ----
+
+constexpr uintptr_t kWindowVisibleStyle = 0x10000000;  // WS_VISIBLE
+
+// The style to write back over the picker's or the toast's: the saved one
+// (StyleForRestore), but with the WS_VISIBLE the window has now. Only
+// ShowWindow and SetWindowPos put a window on screen or take it off; writing
+// the style only flips the bit, and Windows goes by the bit from then on. A
+// window on screen whose bit is cleared stays on screen, but gets no paint and
+// no input, and SW_HIDE does nothing to it. That was W5: after a pick with the
+// history window hidden, the picker's last picture stayed on screen, frozen,
+// in the history window's frame and size. The saved style has no WS_VISIBLE
+// exactly when the history window was hidden.
+inline uintptr_t RestoredStyle(uintptr_t saved_style, uintptr_t current_style) {
+  return (StyleForRestore(saved_style) & ~kWindowVisibleStyle) |
+         (current_style & kWindowVisibleStyle);
+}
+
+// What putting the history window back needs from Windows (picker_bridge.cpp
+// supplies it).
+class RestorePlatform {
+ public:
+  virtual ~RestorePlatform() = default;
+  // GWL_STYLE as it is now.
+  virtual uintptr_t Style() = 0;
+  // Writes GWL_STYLE, then the saved GWL_EXSTYLE.
+  virtual void SetStyles(uintptr_t style) = 0;
+  // Moves the window to the saved rectangle with its new frame, without
+  // activating it. Never shows or hides it.
+  virtual void MoveToSaved() = 0;
+  // The show command for [show]; kHide is SW_HIDE.
+  virtual void Show(RestoreShow show) = 0;
+};
+
+// Puts the history window's style and rectangle back over the picker or the
+// toast, then shows it as [show] (DecideRestoreShow) says. A window that is to
+// end hidden is hidden first, while Windows still knows the picker or the
+// toast is on screen: so it really goes, and the history frame and size are
+// never seen. The style is written after that, with the bit the window then
+// has (RestoredStyle).
+inline void RunRestore(RestorePlatform& p, uintptr_t saved_style,
+                       RestoreShow show) {
+  if (show == RestoreShow::kHide) p.Show(RestoreShow::kHide);
+  p.SetStyles(RestoredStyle(saved_style, p.Style()));
+  p.MoveToSaved();
+  if (show != RestoreShow::kHide) p.Show(show);
 }
 
 // ---- Scale of a monitor (W2) ----
