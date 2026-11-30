@@ -30,6 +30,16 @@ String _body(String src, String head) {
 
 String _squash(String s) => s.replaceAll(RegExp(r'\s+'), ' ');
 
+/// [first] and [then] are both in [body] (of [where]), [first] before [then].
+/// (indexOf is -1 for a missing text, and -1 is before everything.)
+void _expectInOrder(String where, String body, String first, String then) {
+  final a = body.indexOf(first);
+  final b = body.indexOf(then);
+  expect(a, greaterThanOrEqualTo(0), reason: 'no "$first" in $where');
+  expect(b, greaterThanOrEqualTo(0), reason: 'no "$then" in $where');
+  expect(a, lessThan(b), reason: '"$first" is not before "$then" in $where');
+}
+
 void main() {
   late String src;
   setUpAll(() => src = _code());
@@ -69,15 +79,19 @@ void main() {
     expect(leave, contains('if (mode_ != Mode::kPicker) return;'));
     // The mode is already normal when the restore hides the window, so the
     // WA_INACTIVE the hide causes finds nothing to dismiss.
-    expect(
-      leave.indexOf('mode_ = Mode::kNormal;'),
-      lessThan(leave.indexOf('RestoreWindow(show_manage, activate);')),
+    _expectInOrder(
+      'LeavePicker',
+      leave,
+      'mode_ = Mode::kNormal;',
+      'RestoreWindow(show_manage, activate);',
     );
     final hideToast = _squash(_body(src, 'void PickerBridge::HideToast('));
     expect(hideToast, contains('if (mode_ != Mode::kToast) return;'));
-    expect(
-      hideToast.indexOf('mode_ = Mode::kNormal;'),
-      lessThan(hideToast.indexOf('RestoreWindow(false, false);')),
+    _expectInOrder(
+      'HideToast',
+      hideToast,
+      'mode_ = Mode::kNormal;',
+      'RestoreWindow(false, false);',
     );
     // Pick and paste: the paste flow hides the picker through LeavePicker.
     expect(
