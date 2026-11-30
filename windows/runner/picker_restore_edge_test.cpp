@@ -173,8 +173,6 @@ static void CheckEndedAt(int line, const Bridge& b, bool expect_on_screen) {
   CHECK(b.w.Agrees());
   CHECK(!b.w.ever_disagreed);
   CHECK(b.w.on_screen == expect_on_screen);
-  CHECK((b.w.style & (kMinimize | kMaximize)) == 0 ||
-        (b.w.style & kPopup) == 0);          // never the small shape any more
   CHECK((b.w.style & kPopup) == 0);          // the history frame style is back
   CHECK((b.w.style & kHigh) != 0);           // bits above 32 survive
   CHECK((b.w.style & kOverlapped) == kOverlapped);
@@ -331,7 +329,8 @@ int main() {
       CHECKEND(c, h == Hist::kMinimised);
       CHECK(!c.w.history_frame_seen);  // R2
     }
-    // Two picks in a row: the second starts from where the first ended.
+    // Two picks in a row: the second starts from where the first ended, and
+    // ends there too, with the same style.
     {
       Bridge b(h);
       b.Enter();
@@ -343,9 +342,9 @@ int main() {
       CHECK(b.restores == 2);
       CHECK(b.w.Agrees());
       CHECK(b.w.on_screen == shown_after_first);
+      CHECK(b.w.style == after_first);
       CHECK((b.w.style & kPopup) == 0);
       CHECK(!b.w.history_frame_seen);  // by neither pick (R2)
-      (void)after_first;
     }
     // Calls with nothing saved or the wrong mode do nothing at all.
     {
