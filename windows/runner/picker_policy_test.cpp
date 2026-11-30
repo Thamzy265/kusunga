@@ -104,11 +104,14 @@ class FakeRestoreWindow : public RestorePlatform {
   bool on_screen;
   // The window took the history frame and size while on screen.
   bool moved_on_screen = false;
+  // The style SetStyles wrote.
+  uintptr_t written = 0;
   std::vector<std::string> log;
 
   uintptr_t Style() override { return style; }
   void SetStyles(uintptr_t new_style) override {
     log.push_back("style");
+    written = new_style;
     style = new_style;
   }
   void MoveToSaved() override {
@@ -388,15 +391,22 @@ int main() {
       CHECK(w.style == (kStyleOverlapped | kStyleVisible));
       CHECK(w.log == (std::vector<std::string>{"style", "move", "show"}));
     }
-    // A minimised history window is minimised again by the show command; the
-    // style written has no WS_MINIMIZE (W3).
+    // A minimised history window is minimised again by the show command, and
+    // the picker or the toast never turns into the history frame and size on
+    // screen on the way (R2): it is hidden first, gets its style and its
+    // saved place while hidden, and only then is shown minimised. The style
+    // written has no WS_MINIMIZE (W3) and no WS_VISIBLE, as the window is
+    // hidden at that moment.
     {
       FakeRestoreWindow w(kSmallShape);
       RunRestore(w, kStyleOverlapped | kStyleVisible | kStyleMinimize,
                  DecideRestoreShow(true, true, false, false));
       CHECK(w.on_screen && w.Agrees());
+      CHECK(!w.moved_on_screen);
+      CHECK(w.written == kStyleOverlapped);
       CHECK(w.style == (kStyleOverlapped | kStyleVisible));
-      CHECK(w.log == (std::vector<std::string>{"style", "move", "show"}));
+      CHECK(w.log ==
+            (std::vector<std::string>{"hide", "style", "move", "show"}));
     }
   }
 

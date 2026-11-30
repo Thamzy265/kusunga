@@ -445,9 +445,10 @@ void PickerBridge::SaveWindow() {
 // Puts the style and the position back (not with SetWindowPlacement, which
 // would show a hidden window and activate it), then shows or hides the window
 // as DecideRestoreShow says. kusunga::RunRestore gives the order: a window
-// that ends hidden is hidden first, and the style never changes WS_VISIBLE
-// behind Windows' back (W5). Without WS_MINIMIZE / WS_MAXIMIZE: the window is
-// put at its normal rectangle, and those states come from the show command.
+// that ends hidden or minimised is hidden first, and the style never changes
+// WS_VISIBLE behind Windows' back (W5, R2). Without WS_MINIMIZE / WS_MAXIMIZE:
+// the window is put at its normal rectangle, and those states come from the
+// show command.
 void PickerBridge::RestoreWindow(bool show_manage, bool activate) {
   if (!saved_) return;
   saved_ = false;

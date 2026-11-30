@@ -297,14 +297,22 @@ class RestorePlatform {
 };
 
 // Puts the history window's style and rectangle back over the picker or the
-// toast, then shows it as [show] (DecideRestoreShow) says. A window that is to
-// end hidden is hidden first, while Windows still knows the picker or the
-// toast is on screen: so it really goes, and the history frame and size are
-// never seen. The style is written after that, with the bit the window then
-// has (RestoredStyle).
+// toast, then shows it as [show] (DecideRestoreShow) says. A window that is not
+// to come back on screen (it ends hidden, or minimised to its taskbar button)
+// is hidden first, while Windows still knows the picker or the toast is on
+// screen: so it really goes, and the history frame and size are never seen
+// (W5; R2 for the minimised one). The style is written after that, with the
+// bit the window then has (RestoredStyle), and the rectangle is set while it
+// is hidden. A minimised one is then shown minimised: the saved extended style
+// gives its taskbar button back, and un-minimising puts it at the saved
+// rectangle (Windows keeps the rectangle a normal window has when it is
+// minimised as its restore position). A window that comes back on screen gets
+// its style, its rectangle, then its show command.
 inline void RunRestore(RestorePlatform& p, uintptr_t saved_style,
                        RestoreShow show) {
-  if (show == RestoreShow::kHide) p.Show(RestoreShow::kHide);
+  const bool hide_first = show == RestoreShow::kHide ||
+                          show == RestoreShow::kMinimizedNoActivate;
+  if (hide_first) p.Show(RestoreShow::kHide);
   p.SetStyles(RestoredStyle(saved_style, p.Style()));
   p.MoveToSaved();
   if (show != RestoreShow::kHide) p.Show(show);
