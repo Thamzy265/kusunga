@@ -1,0 +1,199 @@
+// W5 tester guards: windows/runner/picker_bridge.cpp must reach the history
+// window's restore only through kusunga::RunRestore, from every way out of
+// the picker and the toast, with the Win32 calls the policy test's pretend
+// window assumes. The C++ policy tests (picker_restore_edge_test.cpp) cannot
+// run the bridge, so this reads it.
+import 'package:flutter_test/flutter_test.dart';
+
+import '../support/source_text.dart';
+
+const _bridge = 'windows/runner/picker_bridge.cpp';
+
+/// Source without line comments.
+String _code() => readSource(
+  _bridge,
+).split('\n').where((l) => !l.trimLeft().startsWith('//')).join('\n');
+
+/// The body of the function or method whose signature contains [head]: from
+/// the first '{' after it to the matching '}'.
+String _body(String src, String head) {
+  final at = src.indexOf(head);
+  expect(at, greaterThanOrEqualTo(0), reason: 'no $head in $_bridge');
+  final open = src.indexOf('{', at);
+  var depth = 0;
+  for (var i = open; i < src.length; i++) {
+    if (src[i] == '{') depth++;
+    if (src[i] == '}' && --depth == 0) return src.substring(open, i + 1);
+  }
+  fail('unbalanced braces after $head');
+}
+
+String _squash(String s) => s.replaceAll(RegExp(r'\s+'), ' ');
+
+void main() {
+  late String src;
+  setUpAll(() => src = _code());
+
+  test('RestoreWindow only runs RunRestore with DecideRestoreShow', () {
+    final body = _squash(_body(src, 'void PickerBridge::RestoreWindow('));
+    expect(body, contains('if (!saved_) return;'));
+    expect(body, contains('saved_ = false;'));
+    expect(body, contains('kusunga::RunRestore('));
+    expect(body, contains('static_cast<uintptr_t>(saved_style_)'));
+    expect(
+      body,
+      contains(
+        'kusunga::DecideRestoreShow(saved_visible_, saved_minimised_, '
+        'show_manage, activate, saved_maximised_)',
+      ),
+    );
+    // No Win32 call of its own: any would run outside the hide-first order.
+    for (final call in [
+      'SetWindowLongPtr',
+      'SetWindowPos',
+      'ShowWindow',
+      'SetForegroundWindow',
+    ]) {
+      expect(body, isNot(contains(call)), reason: 'RestoreWindow calls $call');
+    }
+  });
+
+  test('RunRestore is called from RestoreWindow only', () {
+    expect('kusunga::RunRestore('.allMatches(src).length, 1);
+    // The definition, LeavePicker and HideToast; a new caller needs a test.
+    expect('RestoreWindow('.allMatches(src).length, 3);
+  });
+
+  test('every way out of the picker or the toast ends in RestoreWindow', () {
+    final leave = _squash(_body(src, 'void PickerBridge::LeavePicker('));
+    expect(leave, contains('if (mode_ != Mode::kPicker) return;'));
+    // The mode is already normal when the restore hides the window, so the
+    // WA_INACTIVE the hide causes finds nothing to dismiss.
+    expect(
+      leave.indexOf('mode_ = Mode::kNormal;'),
+      lessThan(leave.indexOf('RestoreWindow(show_manage, activate);')),
+    );
+    final hideToast = _squash(_body(src, 'void PickerBridge::HideToast('));
+    expect(hideToast, contains('if (mode_ != Mode::kToast) return;'));
+    expect(
+      hideToast.indexOf('mode_ = Mode::kNormal;'),
+      lessThan(hideToast.indexOf('RestoreWindow(false, false);')),
+    );
+    // Pick and paste: the paste flow hides the picker through LeavePicker.
+    expect(
+      _squash(_body(src, 'void PickerBridge::HidePickerForPaste(')),
+      contains('LeavePicker(false, false);'),
+    );
+    expect(
+      _squash(_body(src, 'void HidePicker() override')),
+      contains('bridge_->HidePickerForPaste();'),
+    );
+    // Esc: the plan decides.
+    final close = _squash(_body(src, 'void PickerBridge::ClosePicker('));
+    expect(
+      close,
+      contains('kusunga::PlanClose(manage_was_visible_, has_target)'),
+    );
+    expect(
+      close,
+      contains('LeavePicker(plan.show_manage, plan.activate_kusunga);'),
+    );
+    // Click outside: the history window returns as it was, not activated, and
+    // only when the picker was not pasting.
+    final deactivated = _squash(
+      _body(src, 'void PickerBridge::WindowDeactivated('),
+    );
+    expect(
+      deactivated,
+      contains('if (mode_ != Mode::kPicker || pasting_) return;'),
+    );
+    expect(deactivated, contains('LeavePicker(manage_was_visible_, false);'));
+    // The window message and the channel calls reach them.
+    expect(
+      _squash(src),
+      contains('if (LOWORD(wparam) == WA_INACTIVE) WindowDeactivated();'),
+    );
+    expect(src, contains('method == "closePicker"'));
+    expect(src, contains('method == "hideToast"'));
+  });
+
+  test('the Windows calls match the pretend window of the policy tests', () {
+    final plat = _body(src, 'class WinRestorePlatform');
+    final style = _squash(_body(plat, 'uintptr_t Style() override'));
+    expect(style, contains('GetWindowLongPtr(window_, GWL_STYLE)'));
+    // Style first, then the saved extended style.
+    final setStyles = _squash(_body(plat, 'void SetStyles('));
+    expect(
+      setStyles.indexOf('SetWindowLongPtr(window_, GWL_STYLE'),
+      allOf(
+        greaterThanOrEqualTo(0),
+        lessThan(setStyles.indexOf('GWL_EXSTYLE, ex_style_')),
+      ),
+    );
+    expect(setStyles, isNot(contains('ShowWindow')));
+    expect(setStyles, isNot(contains('SetWindowPos')));
+    // Moving never shows, hides or activates.
+    final move = _squash(_body(plat, 'void MoveToSaved('));
+    expect(
+      move,
+      contains(
+        'SetWindowPos(window_, HWND_NOTOPMOST, rect_.left, rect_.top, rect_.Width(), rect_.Height(), SWP_NOACTIVATE | SWP_FRAMECHANGED);',
+      ),
+    );
+    expect(move, isNot(contains('SWP_SHOWWINDOW')));
+    expect(move, isNot(contains('SWP_HIDEWINDOW')));
+    // Each show command maps to its own Win32 command.
+    final show = _squash(_body(plat, 'void Show('));
+    const cases = {
+      'kHide': 'ShowWindow(window_, SW_HIDE);',
+      'kMinimizedNoActivate': 'ShowWindow(window_, SW_SHOWMINNOACTIVE);',
+      'kShowNoActivate': 'ShowWindow(window_, SW_SHOWNOACTIVATE);',
+      'kShowActivate':
+          'ShowWindow(window_, SW_SHOW); ::SetForegroundWindow(window_);',
+      'kShowMaximizedActivate':
+          'ShowWindow(window_, SW_SHOWMAXIMIZED); ::SetForegroundWindow(window_);',
+    };
+    for (final e in cases.entries) {
+      expect(
+        show,
+        contains('case kusunga::RestoreShow::${e.key}: ::${e.value} break;'),
+        reason: e.key,
+      );
+    }
+    // The saved extended style and rectangle are what the platform was given.
+    expect(
+      _squash(src),
+      contains(
+        'WinRestorePlatform platform(window_, saved_ex_style_, saved_rect_);',
+      ),
+    );
+  });
+
+  test(
+    'the small shape is put on screen by SetWindowPos, so its bit is set',
+    () {
+      final small = _squash(_body(src, 'void PickerBridge::ApplySmallShape('));
+      expect(small, contains('SWP_FRAMECHANGED | SWP_SHOWWINDOW'));
+      // The style written before it never carries WS_VISIBLE of its own making:
+      // it comes from the saved style (what the model's SmallShape assumes).
+      expect(
+        small,
+        contains('StyleForRestore(static_cast<uintptr_t>(saved_style_))'),
+      );
+    },
+  );
+
+  test(
+    'the style is written back only by RestorePlatform and ApplySmallShape',
+    () {
+      final all = RegExp(
+        r'SetWindowLongPtr\([^;]*GWL_STYLE[^;]*;',
+      ).allMatches(src);
+      expect(
+        all.length,
+        2,
+        reason: 'a third writer of GWL_STYLE needs W5 care',
+      );
+    },
+  );
+}
