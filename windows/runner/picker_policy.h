@@ -457,13 +457,14 @@ bool WaitUntil(PastePlatform& p, int limit_ms, Condition condition) {
 
 // Write the text, bring the remembered window back while the picker is still
 // the foreground window, then hide the picker. In copy-only mode that is all:
-// with no keys to send there is no focus to wait for (reviewer L2).
+// with no keys to send there is no focus to wait for (reviewer L2). An
+// administrator window (or one whose level is unknown) gets no keys whatever
+// its focus, so that is decided next, before any wait (reviewer L3).
 // Otherwise confirm the window is in front with its keyboard focus back (up
-// to 500 ms), and only then send Ctrl+V: not if the window is an
-// administrator window (or its level is unknown), and not before the picker's
-// modifier keys are released (up to 300 ms, otherwise copy only). Front and
-// focus are checked again right before sending. Never sends into our own
-// window or into any window that is not in front.
+// to 500 ms), and only then send Ctrl+V, not before the picker's modifier
+// keys are released (up to 300 ms, otherwise copy only). Front and focus are
+// checked again right before sending. Never sends into our own window or into
+// any window that is not in front.
 //
 // Why the window is activated before the picker hides (W7): hiding the active
 // window makes Windows activate another window of its own choosing (SW_HIDE),
@@ -490,11 +491,6 @@ inline PasteResult RunPaste(PastePlatform& p, const std::string& text,
   if (!has_target) return PasteResult::kTargetGone;
   if (!post) return PasteResult::kCopyOnly;
 
-  const auto ready = [&] {
-    return p.Foreground() == target && p.HasKeyboardFocus(target);
-  };
-  if (!WaitUntil(p, kFocusTimeoutMs, ready)) return PasteResult::kFocusTimeout;
-
   switch (DecideSend(p.OwnIntegrity(), p.TargetIntegrity(target))) {
     case SendDecision::kElevated:
       return PasteResult::kTargetElevated;
@@ -503,6 +499,11 @@ inline PasteResult RunPaste(PastePlatform& p, const std::string& text,
     case SendDecision::kSend:
       break;
   }
+
+  const auto ready = [&] {
+    return p.Foreground() == target && p.HasKeyboardFocus(target);
+  };
+  if (!WaitUntil(p, kFocusTimeoutMs, ready)) return PasteResult::kFocusTimeout;
 
   // A modifier still down after 300 ms: the app would see Ctrl+Shift+V, so no
   // keys are sent. The text stays on the clipboard (lead decision).

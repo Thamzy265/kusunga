@@ -227,6 +227,9 @@ class FakeDesktop : public PastePlatform {
   int activation_ms = 15;       // rule 3
   int modifiers_until_ms = -1;  // Ctrl still held until then (Ctrl+number)
   bool write_ok = true;
+  // Notepad's integrity level (an administrator window is kHighRid; 0 when it
+  // cannot be read). Kusunga runs at medium.
+  uint32_t notepad_level = kMediumRid;
 
   // What happened.
   std::vector<std::string> log;
@@ -337,7 +340,9 @@ class FakeDesktop : public PastePlatform {
     return true;
   }
   uint32_t OwnIntegrity() override { return kMediumRid; }
-  uint32_t TargetIntegrity(uintptr_t) override { return kMediumRid; }
+  uint32_t TargetIntegrity(uintptr_t window) override {
+    return window == kNotepad ? notepad_level : kMediumRid;
+  }
   bool ModifiersDown() override {
     return modifiers_until_ms >= 0 && now < modifiers_until_ms;
   }
@@ -851,6 +856,20 @@ int main() {
     CHECK(RunPaste(p, "x", 200, true) == PasteResult::kCopyOnly);
     CHECK(!p.Sent());
   }
+  {  // the level is decided before the focus wait, so an administrator window
+     // (or an unknown level) answers at once, even if the window is never
+     // seen in front (reviewer L3)
+    FakePlatform admin;
+    admin.target_level = kHighRid;
+    admin.front_after_ms = -1;
+    CHECK(RunPaste(admin, "x", 200, true) == PasteResult::kTargetElevated);
+    CHECK(admin.now == 0 && admin.Did("activate") && !admin.Sent());
+    FakePlatform unknown;
+    unknown.target_level = 0;
+    unknown.front_after_ms = -1;
+    CHECK(RunPaste(unknown, "x", 200, true) == PasteResult::kCopyOnly);
+    CHECK(unknown.now == 0 && !unknown.Sent());
+  }
   {  // wait for Ctrl+Shift to be released
     FakePlatform p;
     p.modifiers_until_ms = 150;
@@ -1154,6 +1173,42 @@ int main() {
     CHECK(RunPaste(unfocused, "x", D::kNotepad, false) ==
           PasteResult::kCopyOnly);
     CHECK(unfocused.now == 0 && !unfocused.Did("send"));
+  }
+  {
+    // Reviewer L3: an administrator window gets no keys whatever its focus,
+    // so its level is read before the focus wait. With the focus never seen
+    // (a hung app, a focus that never comes back) it still gets its own
+    // answer, which Dart shows as the administrator toast, and at once; it
+    // was focusTimeout after 500 ms, the plain "Copied" toast.
+    for (bool activates : {true, false}) {
+      D d;
+      d.notepad_level = kHighRid;
+      d.notepad_activates = activates;
+      d.notepad_focus_ms = -1;
+      CHECK(RunPaste(d, "x", D::kNotepad, true) ==
+            PasteResult::kTargetElevated);
+      CHECK(d.now == 0 && !d.Did("send"));
+      CHECK(d.log == (std::vector<std::string>{"write", "activate", "hide"}));
+    }
+    // With its focus back in time: the same answer, without the wait either,
+    // and Notepad still comes to the front, as for a copy.
+    D d;
+    d.notepad_level = kHighRid;
+    CHECK(RunPaste(d, "x", D::kNotepad, true) == PasteResult::kTargetElevated);
+    CHECK(d.now == 0 && !d.Did("send"));
+    d.Sleep(d.activation_ms);
+    CHECK(d.Foreground() == D::kNotepad);
+    // A level that cannot be read: copy only, at once.
+    D unknown;
+    unknown.notepad_level = 0;
+    unknown.notepad_focus_ms = -1;
+    CHECK(RunPaste(unknown, "x", D::kNotepad, true) == PasteResult::kCopyOnly);
+    CHECK(unknown.now == 0 && !unknown.Did("send"));
+    // The order is kept otherwise: copy-only mode answers before the level
+    // is read.
+    D copy;
+    copy.notepad_level = kHighRid;
+    CHECK(RunPaste(copy, "x", D::kNotepad, false) == PasteResult::kCopyOnly);
   }
   {
     // Nothing to hand the focus to (no window, or Kusunga's own): the picker
