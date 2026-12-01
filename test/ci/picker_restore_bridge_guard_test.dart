@@ -228,18 +228,27 @@ void main() {
     for (final call in ['bridge_', 'window_', 'SW_HIDE', 'SetWindowPos']) {
       expect(activate, isNot(contains(call)), reason: 'Activate uses $call');
     }
-    // The focus check: the window is its thread's active window and that
-    // thread has a focus window.
+    // The focus check: the window is the active window of the foreground
+    // thread (GetGUIThreadInfo with idThread 0), and that thread has a focus
+    // window. Never the thread GetWindowThreadProcessId names: for a console
+    // window in the Windows Console Host that is the console's client (cmd,
+    // PowerShell), which has no input queue, so a paste into a classic
+    // console never saw the focus (reviewer M1; FakeDesktop's rule 6).
     final focus = _squash(
       _body(src, 'bool HasKeyboardFocus(uintptr_t window) override'),
     );
-    expect(focus, contains('::GetWindowThreadProcessId(hwnd, nullptr)'));
-    expect(focus, contains('info.cbSize = static_cast<DWORD>(sizeof(info));'));
-    expect(focus, contains('::GetGUIThreadInfo(thread, &info)'));
+    _expectInOrder(
+      'HasKeyboardFocus',
+      focus,
+      'info.cbSize = static_cast<DWORD>(sizeof(info));',
+      'if (!::GetGUIThreadInfo(0, &info)) return false;',
+    );
     expect(
       focus,
       contains('return info.hwndActive == hwnd && info.hwndFocus != nullptr;'),
     );
+    expect(focus, isNot(contains('GetWindowThreadProcessId')));
+    expect('GetGUIThreadInfo('.allMatches(src).length, 1);
     // "In front" is GetForegroundWindow, nothing else.
     expect(
       _squash(_body(src, 'uintptr_t Foreground() override')),

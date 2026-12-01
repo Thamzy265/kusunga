@@ -154,15 +154,17 @@ class WinPastePlatform : public kusunga::PastePlatform {
     return reinterpret_cast<uintptr_t>(::GetForegroundWindow());
   }
 
-  // The window is its thread's active window, and that thread has a window
-  // with the keyboard focus (W7).
+  // The window is the foreground thread's active window, and that thread has
+  // a window with the keyboard focus (W7). GetGUIThreadInfo is asked about
+  // the foreground thread (idThread 0), whose input queue gets the keys, not
+  // about the thread GetWindowThreadProcessId names: for a console window in
+  // the Windows Console Host, that is the console's client (cmd, PowerShell),
+  // which has no input queue (reviewer M1).
   bool HasKeyboardFocus(uintptr_t window) override {
     HWND hwnd = reinterpret_cast<HWND>(window);
-    const DWORD thread = ::GetWindowThreadProcessId(hwnd, nullptr);
-    if (thread == 0) return false;
     GUITHREADINFO info{};
     info.cbSize = static_cast<DWORD>(sizeof(info));
-    if (!::GetGUIThreadInfo(thread, &info)) return false;
+    if (!::GetGUIThreadInfo(0, &info)) return false;
     return info.hwndActive == hwnd && info.hwndFocus != nullptr;
   }
 

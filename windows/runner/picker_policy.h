@@ -394,10 +394,11 @@ class PastePlatform {
   // GetForegroundWindow: the window counts as in front once it is active,
   // which can be before its own thread has put its keyboard focus back.
   virtual uintptr_t Foreground() = 0;
-  // The window is its thread's active window and that thread has a window
-  // with the keyboard focus (GetGUIThreadInfo). Keys sent while there is no
-  // focus window go to the active window as WM_SYSKEYDOWN, which no app takes
-  // as a paste (W7).
+  // The window is the foreground thread's active window and that thread has
+  // a window with the keyboard focus (GetGUIThreadInfo for the foreground
+  // thread, whose input queue gets the keys; reviewer M1). Keys sent while
+  // there is no focus window go to the active window as WM_SYSKEYDOWN, which
+  // no app takes as a paste (W7).
   virtual bool HasKeyboardFocus(uintptr_t window) = 0;
   // The RID of the integrity level, 0 if it cannot be read.
   virtual uint32_t OwnIntegrity() = 0;

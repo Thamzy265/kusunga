@@ -161,15 +161,55 @@ class FakeRestoreWindow : public RestorePlatform {
 //  5. A window that activates comes to the top of the windows that are not
 //     always on top; so does the history window when it is put back on
 //     screen (SetWindowPos with HWND_NOTOPMOST). The later one is in front.
+//  6. The keys go to the foreground input queue (rule 4). GetGUIThreadInfo
+//     reads the input queue of the thread it is given: its active window and
+//     the window with the keyboard focus, none while that queue is not the
+//     foreground one; with idThread 0, the foreground thread's. It fails for
+//     a thread that has no input queue (Microsoft Learn, GetGUIThreadInfo).
+//     GetWindowThreadProcessId names the thread that created the window,
+//     except for a console window in the Windows Console Host (cmd or
+//     PowerShell, not in Windows Terminal): conhost creates it on its own
+//     thread, which gets its keys, but names the console's client process
+//     and thread as its owner (SetConsoleWindowOwner, microsoft/terminal
+//     src/interactivity/win32/windowio.cpp). The client's thread has no
+//     window and no input queue. The focus window need not be the active
+//     window itself: it can be a child of it (a XAML island's input site), or
+//     a window of another thread that shares its queue (a UWP app's
+//     CoreWindow inside the ApplicationFrameWindow that ApplicationFrameHost
+//     creates).
 // When the user picks or presses Esc, the picker is the foreground window:
 // the key or click went to it.
 class FakeDesktop : public PastePlatform {
  public:
   static constexpr uintptr_t kPicker = 100;
   static constexpr uintptr_t kNotepad = 200;  // the window that was in front
+  static constexpr uintptr_t kNotepadInner = 201;  // a window inside it
   static constexpr uintptr_t kOther = 300;    // another app's window
 
+  // Threads (rule 6).
+  static constexpr uint32_t kPickerThread = 1;
+  static constexpr uint32_t kNotepadThread = 2;    // conhost's, for a console
+  static constexpr uint32_t kOtherThread = 3;
+  static constexpr uint32_t kClientThread = 4;     // a console's client (cmd)
+  static constexpr uint32_t kFrameHostThread = 5;  // ApplicationFrameHost
+
+  // What Notepad stands for (rule 6).
+  enum class Kind {
+    kPlain,       // a Win32 window with the focus on itself
+    kXamlIsland,  // the focus on a child window: the island's input site
+    kUwpFrame,    // an ApplicationFrameWindow, the focus on the CoreWindow
+    kConsole,     // a console window in the Windows Console Host
+  };
+  // How HasKeyboardFocus picks the thread it asks GetGUIThreadInfo about.
+  // kForegroundThread (idThread 0) is what picker_bridge.cpp does (the bridge
+  // guard pins it). kOwnerThread, the thread GetWindowThreadProcessId names,
+  // is what it did from 9f52d58 (W7) to reviewer M1; kept to show that
+  // FakeDesktop sees M1.
+  enum class FocusLookup { kForegroundThread, kOwnerThread };
+
   // The desktop, as each test sets it.
+  Kind notepad_kind = Kind::kPlain;
+  FocusLookup focus_lookup = FocusLookup::kForegroundThread;
   // The window Windows activates when the active picker is hidden (0: none).
   uintptr_t next_on_hide = kOther;
   // Rule 2: a call from a process that is not the foreground process is
@@ -263,9 +303,38 @@ class FakeDesktop : public PastePlatform {
     Settle();
     return front_;
   }
+  // The bridge's check (rule 6): [window] is the active window of the queue
+  // GetGUIThreadInfo reads, and that queue has a focus window.
   bool HasKeyboardFocus(uintptr_t window) override {
+    uint32_t thread = 0;
+    if (focus_lookup == FocusLookup::kOwnerThread) {
+      thread = WindowThread(window);
+      if (thread == 0) return false;
+    }
+    uintptr_t active = 0;
+    uintptr_t focus = 0;
+    if (!GuiThreadInfo(thread, &active, &focus)) return false;
+    return active == window && focus != 0;
+  }
+  // Rule 6: GetWindowThreadProcessId.
+  uint32_t WindowThread(uintptr_t window) const {
+    if (window == kPicker) return kPickerThread;
+    if (window == kOther) return kOtherThread;
+    if (window != kNotepad) return 0;
+    if (notepad_kind == Kind::kConsole) return kClientThread;
+    if (notepad_kind == Kind::kUwpFrame) return kFrameHostThread;
+    return kNotepadThread;
+  }
+  // Rule 6: GetGUIThreadInfo, [thread] 0 being the foreground thread. False
+  // when it fails.
+  bool GuiThreadInfo(uint32_t thread, uintptr_t* active, uintptr_t* focus) {
     Settle();
-    return front_ == window && Focused();
+    const uintptr_t queue = thread == 0 ? queue_ : QueueOf(thread);
+    if (queue == 0) return false;
+    const bool foreground = queue == queue_;
+    *active = foreground ? front_ : 0;
+    *focus = foreground && front_ != 0 && Focused() ? FocusWindow() : 0;
+    return true;
   }
   uint32_t OwnIntegrity() override { return kMediumRid; }
   uint32_t TargetIntegrity(uintptr_t) override { return kMediumRid; }
@@ -335,6 +404,31 @@ class FakeDesktop : public PastePlatform {
       return false;
     }
     return focus_at_ >= 0 && now >= focus_at_;
+  }
+  // Rule 6: the input queue a thread reads, named by the window whose keys
+  // go to it; 0 for none. ApplicationFrameHost's thread shares the queue of
+  // the UWP app whose CoreWindow is inside its frame.
+  uintptr_t QueueOf(uint32_t thread) const {
+    switch (thread) {
+      case kPickerThread:
+        return kPicker;
+      case kNotepadThread:
+        return kNotepad;
+      case kOtherThread:
+        return kOther;
+      case kFrameHostThread:
+        return notepad_kind == Kind::kUwpFrame ? kNotepad : 0;
+      default:
+        return 0;  // a console's client: no input queue
+    }
+  }
+  // Rule 6: the window with the keyboard focus in the window in front.
+  uintptr_t FocusWindow() const {
+    if (front_ == kNotepad && (notepad_kind == Kind::kXamlIsland ||
+                               notepad_kind == Kind::kUwpFrame)) {
+      return kNotepadInner;
+    }
+    return front_;
   }
 };
 
@@ -1053,6 +1147,99 @@ int main() {
     CHECK(RunPaste(failed, "x", D::kNotepad, true) == PasteResult::kFailed);
     CHECK(!failed.Did("activate") && !failed.Did("send"));
     CHECK(failed.hidden_at == 0);
+  }
+
+  // ---- Reviewer M1: the focus check reads the foreground thread ----
+  {
+    // The pretend desktop keeps rule 6. A console window: conhost's thread
+    // gets its keys, while GetWindowThreadProcessId names the client's
+    // thread, which has no input queue.
+    D d;
+    d.notepad_kind = D::Kind::kConsole;
+    d.Activate(D::kNotepad);
+    d.HidePicker();
+    d.Sleep(d.activation_ms);
+    uintptr_t active = 0;
+    uintptr_t focus = 0;
+    CHECK(d.WindowThread(D::kNotepad) == D::kClientThread);
+    CHECK(!d.GuiThreadInfo(D::kClientThread, &active, &focus));
+    CHECK(d.GuiThreadInfo(0, &active, &focus));
+    CHECK(active == D::kNotepad && focus == D::kNotepad);
+    CHECK(d.GuiThreadInfo(D::kNotepadThread, &active, &focus));
+    CHECK(active == D::kNotepad && focus == D::kNotepad);
+    // A queue that is not the foreground one has no active window.
+    CHECK(d.GuiThreadInfo(D::kPickerThread, &active, &focus));
+    CHECK(active == 0 && focus == 0);
+    // No foreground window at all: the foreground thread cannot be read.
+    D none;
+    none.next_on_hide = 0;
+    none.HidePicker();
+    CHECK(!none.GuiThreadInfo(0, &active, &focus));
+    // A UWP frame: ApplicationFrameHost's thread is named, and shares the
+    // app's queue, where the focus is on the CoreWindow.
+    D uwp;
+    uwp.notepad_kind = D::Kind::kUwpFrame;
+    uwp.Activate(D::kNotepad);
+    uwp.Sleep(uwp.activation_ms);
+    CHECK(uwp.WindowThread(D::kNotepad) == D::kFrameHostThread);
+    CHECK(uwp.GuiThreadInfo(0, &active, &focus));
+    CHECK(active == D::kNotepad && focus == D::kNotepadInner);
+  }
+  {
+    // A paste into cmd or PowerShell in the Windows Console Host. The check
+    // the bridge had from 9f52d58 (W7) asked GetGUIThreadInfo about the
+    // thread GetWindowThreadProcessId names: the console's client, which has
+    // no input queue, so the focus was never seen and every paste into a
+    // classic console became the "Copied" toast, though it pasted before W7.
+    // The foreground thread is conhost's, with the console window active and
+    // focused: the paste goes out.
+    D old;
+    old.notepad_kind = D::Kind::kConsole;
+    old.focus_lookup = D::FocusLookup::kOwnerThread;
+    CHECK(RunPaste(old, "x", D::kNotepad, true) == PasteResult::kFocusTimeout);
+    CHECK(!old.Did("send") && old.Foreground() == D::kNotepad);
+    CHECK(old.now >= 500 && old.now <= 510);
+    D d;
+    d.notepad_kind = D::Kind::kConsole;
+    CHECK(RunPaste(d, "x", D::kNotepad, true) == PasteResult::kPasted);
+    CHECK(d.pasted_into == D::kNotepad && !d.keys_lost);
+    CHECK(d.log == (std::vector<std::string>{"write", "activate", "hide", "send"}));
+  }
+  {
+    // Every kind of window on the desktops of the W7 sweep: the foreground
+    // thread's check pastes into each one and never loses the keys; the
+    // owner thread's failed only the console. Neither needs the focus on the
+    // active window itself (a XAML island's input site, a UWP app's
+    // CoreWindow).
+    int cases = 0;
+    for (D::Kind kind : {D::Kind::kPlain, D::Kind::kXamlIsland,
+                         D::Kind::kUwpFrame, D::Kind::kConsole}) {
+      for (uintptr_t next : {D::kOther, D::kNotepad, uintptr_t(0)}) {
+        for (int ms : {0, 15, 250}) {
+          for (int focus : {0, 8, 40}) {
+            D d;
+            d.notepad_kind = kind;
+            d.next_on_hide = next;
+            d.activation_ms = ms;
+            d.notepad_focus_ms = focus;
+            CHECK(RunPaste(d, "x", D::kNotepad, true) == PasteResult::kPasted);
+            CHECK(d.pasted_into == D::kNotepad && !d.keys_lost);
+            D old;
+            old.notepad_kind = kind;
+            old.next_on_hide = next;
+            old.activation_ms = ms;
+            old.notepad_focus_ms = focus;
+            old.focus_lookup = D::FocusLookup::kOwnerThread;
+            CHECK(RunPaste(old, "x", D::kNotepad, true) ==
+                  (kind == D::Kind::kConsole ? PasteResult::kFocusTimeout
+                                             : PasteResult::kPasted));
+            CHECK(!old.keys_lost);
+            cases++;
+          }
+        }
+      }
+    }
+    CHECK(cases == 4 * 3 * 3 * 3);
   }
 
   // ---- E1: Esc gives the focus back to the window that was in front ----
