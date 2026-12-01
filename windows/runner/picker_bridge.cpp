@@ -521,6 +521,10 @@ void PickerBridge::HidePickerForPaste() { LeavePicker(false, false); }
 
 // Esc: the history window comes back without being activated and the window
 // the user was in gets the focus back (Kusunga only if it was in front).
+// kusunga::RunClose gives the order (E1): when the picker goes off the screen,
+// that window is activated first, so Windows never hands the activation to a
+// window of its own choosing. closing_ makes WindowDeactivated leave the
+// picker to Esc when that activation sends it WA_INACTIVE.
 void PickerBridge::ClosePicker() {
   if (mode_ != Mode::kPicker) return;
   HWND previous = target_;
@@ -528,16 +532,25 @@ void PickerBridge::ClosePicker() {
       previous && ::IsWindow(previous) && !IsOurWindow(previous);
   const kusunga::ClosePlan plan =
       kusunga::PlanClose(manage_was_visible_, has_target);
-  LeavePicker(plan.show_manage, plan.activate_kusunga);
-  if (plan.reactivate_target) {
-    if (::IsIconic(previous)) ::ShowWindow(previous, SW_RESTORE);
-    ::SetForegroundWindow(previous);
-  }
+  closing_ = true;
+  kusunga::RunClose(
+      kusunga::DecideRestoreShow(saved_visible_, saved_minimised_,
+                                 plan.show_manage, plan.activate_kusunga,
+                                 saved_maximised_),
+      plan.reactivate_target ? reinterpret_cast<uintptr_t>(previous)
+                             : uintptr_t{0},
+      [](uintptr_t window) {
+        HWND hwnd = reinterpret_cast<HWND>(window);
+        if (::IsIconic(hwnd)) ::ShowWindow(hwnd, SW_RESTORE);
+        ::SetForegroundWindow(hwnd);
+      },
+      [this, &plan] { LeavePicker(plan.show_manage, plan.activate_kusunga); });
+  closing_ = false;
   target_ = nullptr;
 }
 
 void PickerBridge::WindowDeactivated() {
-  if (mode_ != Mode::kPicker || pasting_) return;
+  if (mode_ != Mode::kPicker || pasting_ || closing_) return;
   LeavePicker(manage_was_visible_, false);
   target_ = nullptr;
   channel_->InvokeMethod("dismissed", nullptr);

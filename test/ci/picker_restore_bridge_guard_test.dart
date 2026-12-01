@@ -113,13 +113,14 @@ void main() {
       contains('LeavePicker(plan.show_manage, plan.activate_kusunga);'),
     );
     // Click outside: the history window returns as it was, not activated, and
-    // only when the picker was not pasting.
+    // only when the picker was not pasting or closing (both activate the
+    // window the user was in while the picker still shows, W7 and E1).
     final deactivated = _squash(
       _body(src, 'void PickerBridge::WindowDeactivated('),
     );
     expect(
       deactivated,
-      contains('if (mode_ != Mode::kPicker || pasting_) return;'),
+      contains('if (mode_ != Mode::kPicker || pasting_ || closing_) return;'),
     );
     expect(deactivated, contains('LeavePicker(manage_was_visible_, false);'));
     // The window message and the channel calls reach them.
@@ -244,6 +245,53 @@ void main() {
       _squash(_body(src, 'uintptr_t Foreground() override')),
       contains('return reinterpret_cast<uintptr_t>(::GetForegroundWindow());'),
     );
+  });
+
+  // E1: Esc gives the focus back in the order kusunga::RunClose decides (the
+  // window the user was in first when the picker goes off the screen). The
+  // policy tests (picker_policy_test.cpp, FakeDesktop) assume these calls.
+  test('Esc hands the focus back through RunClose (E1)', () {
+    final close = _squash(_body(src, 'void PickerBridge::ClosePicker('));
+    // The whole hand-off runs with closing_ set: activating the window first
+    // sends the still-showing picker WA_INACTIVE, which must not dismiss it.
+    _expectInOrder(
+      'ClosePicker',
+      close,
+      'closing_ = true;',
+      'kusunga::RunClose(',
+    );
+    _expectInOrder(
+      'ClosePicker',
+      close,
+      'kusunga::RunClose(',
+      'closing_ = false;',
+    );
+    expect('kusunga::RunClose('.allMatches(src).length, 1);
+    // RunClose is told how the history window comes back: the same decision
+    // RestoreWindow makes with the plan's values.
+    expect(
+      close,
+      contains(
+        'kusunga::DecideRestoreShow(saved_visible_, saved_minimised_, '
+        'plan.show_manage, plan.activate_kusunga, saved_maximised_)',
+      ),
+    );
+    expect(
+      close,
+      contains(
+        'plan.reactivate_target ? reinterpret_cast<uintptr_t>(previous) '
+        ': uintptr_t{0}',
+      ),
+    );
+    // The window the user was in is brought back by RunClose only, and the
+    // picker is put away through LeavePicker only.
+    expect(close, contains('::SetForegroundWindow(hwnd);'));
+    expect(
+      close,
+      contains('if (::IsIconic(hwnd)) ::ShowWindow(hwnd, SW_RESTORE);'),
+    );
+    expect(close, isNot(contains('SetForegroundWindow(previous)')));
+    expect('LeavePicker('.allMatches(close).length, 1);
   });
 
   test(

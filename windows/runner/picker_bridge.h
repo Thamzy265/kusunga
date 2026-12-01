@@ -86,6 +86,7 @@ class PickerBridge {
   Mode mode_ = Mode::kNormal;
   bool manage_was_visible_ = false;
   bool pasting_ = false;
+  bool closing_ = false;  // Esc is handing the focus back (ClosePicker, E1)
   bool open_pending_ = false;
   HWND target_ = nullptr;
 

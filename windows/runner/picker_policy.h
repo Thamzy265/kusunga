@@ -296,6 +296,13 @@ class RestorePlatform {
   virtual void Show(RestoreShow show) = 0;
 };
 
+// The restore takes the picker or the toast off the screen: the history
+// window ends hidden, or minimised to its taskbar button.
+inline bool TakesPickerOffScreen(RestoreShow show) {
+  return show == RestoreShow::kHide ||
+         show == RestoreShow::kMinimizedNoActivate;
+}
+
 // Puts the history window's style and rectangle back over the picker or the
 // toast, then shows it as [show] (DecideRestoreShow) says. A window that is not
 // to come back on screen (it ends hidden, or minimised to its taskbar button)
@@ -310,12 +317,35 @@ class RestorePlatform {
 // its style, its rectangle, then its show command.
 inline void RunRestore(RestorePlatform& p, uintptr_t saved_style,
                        RestoreShow show) {
-  const bool hide_first = show == RestoreShow::kHide ||
-                          show == RestoreShow::kMinimizedNoActivate;
+  const bool hide_first = TakesPickerOffScreen(show);
   if (hide_first) p.Show(RestoreShow::kHide);
   p.SetStyles(RestoredStyle(saved_style, p.Style()));
   p.MoveToSaved();
   if (show != RestoreShow::kHide) p.Show(show);
+}
+
+// Esc. [show] is how the history window comes back (DecideRestoreShow with
+// the ClosePlan); [target] is the window to give the focus back to, 0 for
+// none. [activate] brings it to the front; [put_away] is LeavePicker.
+//
+// When the restore takes the picker off the screen, the picker would be the
+// active window as it goes, and Windows would hand the activation to a window
+// of its own choosing; SetForegroundWindow afterwards would come from a
+// process no longer in front, and could be refused (E1, as W7 for a paste).
+// So the window is activated first, while the picker is still the foreground
+// window, and the picker, no longer active, then goes without handing
+// anything on. When the history window comes back on screen instead, nothing
+// hides it or takes its activation, so the picker is still the foreground
+// window after the restore; the window is activated after it, and so ends in
+// front of the history window (activated first, it could end behind it, as
+// the restore moves the history window above the other windows).
+template <typename Activate, typename PutAway>
+void RunClose(RestoreShow show, uintptr_t target, Activate activate,
+              PutAway put_away) {
+  const bool first = target != 0 && TakesPickerOffScreen(show);
+  if (first) activate(target);
+  put_away();
+  if (target != 0 && !first) activate(target);
 }
 
 // ---- Scale of a monitor (W2) ----

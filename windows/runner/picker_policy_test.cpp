@@ -158,8 +158,11 @@ class FakeRestoreWindow : public RestorePlatform {
 //  4. Ctrl+V goes to the window in front when it is sent, to the window that
 //     has the keyboard focus. With no focus window the keys go to the active
 //     window as WM_SYSKEYDOWN, which no app takes as a paste: they are lost.
-// When the user picks, the picker is the foreground window: the pick key or
-// click went to it.
+//  5. A window that activates comes to the top of the windows that are not
+//     always on top; so does the history window when it is put back on
+//     screen (SetWindowPos with HWND_NOTOPMOST). The later one is in front.
+// When the user picks or presses Esc, the picker is the foreground window:
+// the key or click went to it.
 class FakeDesktop : public PastePlatform {
  public:
   static constexpr uintptr_t kPicker = 100;
@@ -193,6 +196,7 @@ class FakeDesktop : public PastePlatform {
   uintptr_t activated_by_hide = 0;  // what Windows chose when the picker hid
   uintptr_t pasted_into = 0;        // the window that got Ctrl+V
   bool keys_lost = false;           // Ctrl+V reached no focus window (rule 4)
+  bool history_on_screen = false;   // Esc put the history window back on screen
   std::string written;
 
   // The user clicks back into Notepad and presses the shortcut again: the
@@ -216,11 +220,28 @@ class FakeDesktop : public PastePlatform {
   }
   void HidePicker() override {
     log.push_back("hide");
-    if (hidden_at >= 0) return;
-    hidden_at = now;
-    if (queue_ != kPicker) return;  // not the active window: rule 1
-    activated_by_hide = next_on_hide;
-    HandTo(next_on_hide);
+    TakeOffScreen();
+  }
+  // Esc's LeavePicker: the history window goes back as [show] says
+  // (RunRestore). Off the screen (hidden, or minimised to its taskbar button)
+  // the picker goes as HidePicker says (rule 1). Back on screen without being
+  // activated, it keeps the activation it has and comes to the top of the
+  // windows that are not always on top (rule 5).
+  void PutAway(RestoreShow show) {
+    log.push_back("put away");
+    Settle();
+    if (show == RestoreShow::kHide ||
+        show == RestoreShow::kMinimizedNoActivate) {
+      TakeOffScreen();
+      return;
+    }
+    history_on_screen = true;
+    history_top_ = ++seq_;
+  }
+  // Rule 5: Notepad came to the top after the history window did.
+  bool NotepadInFrontOfHistory() {
+    Settle();
+    return notepad_top_ > history_top_;
   }
   bool IsUsableTarget(uintptr_t window) override {
     return window == kNotepad || window == kOther;
@@ -275,6 +296,17 @@ class FakeDesktop : public PastePlatform {
   int focus_at_ = 0;           // when the window in front has its focus back
   uintptr_t pending_ = 0;      // the activation on its way (rule 3)
   int pending_at_ = 0;
+  int seq_ = 0;                // rule 5: the order things came to the top
+  int notepad_top_ = 0;
+  int history_top_ = 0;
+
+  void TakeOffScreen() {
+    if (hidden_at >= 0) return;
+    hidden_at = now;
+    if (queue_ != kPicker) return;  // not the active window: rule 1
+    activated_by_hide = next_on_hide;
+    HandTo(next_on_hide);
+  }
 
   // The foreground queue goes to [window] now; the window activates later.
   // An activation still on its way is overtaken and never completes.
@@ -292,6 +324,7 @@ class FakeDesktop : public PastePlatform {
       focus_at_ = pending_at_;
       if (front_ == kNotepad) {
         focus_at_ = notepad_focus_ms < 0 ? -1 : pending_at_ + notepad_focus_ms;
+        notepad_top_ = ++seq_;  // rule 5
       }
     }
     pending_ = 0;
@@ -333,6 +366,29 @@ PasteResult OldOrderPaste(PastePlatform& p, const std::string& text,
   if (p.Foreground() != target) return PasteResult::kFocusTimeout;
   p.SendPaste();
   return PasteResult::kPasted;
+}
+
+// Esc as ClosePicker did it before the E1 fix: the picker is put away
+// (LeavePicker), then the window the user was in is activated. Kept to show
+// that FakeDesktop sees E1.
+void OldOrderClose(FakeDesktop& d, RestoreShow show, uintptr_t target) {
+  d.PutAway(show);
+  if (target != 0) d.Activate(target);
+}
+
+// Esc with the window always activated first, whatever the restore does.
+// Kept to show why the order depends on the restore.
+void AlwaysActivateFirstClose(FakeDesktop& d, RestoreShow show,
+                              uintptr_t target) {
+  if (target != 0) d.Activate(target);
+  d.PutAway(show);
+}
+
+// Esc through RunClose, as ClosePicker does it.
+void NewClose(FakeDesktop& d, RestoreShow show, uintptr_t target) {
+  RunClose(
+      show, target, [&d](uintptr_t window) { d.Activate(window); },
+      [&d, show] { d.PutAway(show); });
 }
 
 int main() {
@@ -997,6 +1053,114 @@ int main() {
     CHECK(RunPaste(failed, "x", D::kNotepad, true) == PasteResult::kFailed);
     CHECK(!failed.Did("activate") && !failed.Did("send"));
     CHECK(failed.hidden_at == 0);
+  }
+
+  // ---- E1: Esc gives the focus back to the window that was in front ----
+  {
+    // The model sees E1. Esc with the history window hidden or minimised: the
+    // old order put the picker away first, so Windows gave the foreground to
+    // a window of its own choosing, and the activation asked for afterwards
+    // came from a process that was no longer in front. It is refused,
+    // Notepad's taskbar button flashes, and the focus stays elsewhere.
+    for (RestoreShow off :
+         {RestoreShow::kHide, RestoreShow::kMinimizedNoActivate}) {
+      D old;
+      OldOrderClose(old, off, D::kNotepad);
+      old.Sleep(500);
+      CHECK(old.Foreground() == D::kOther);
+      CHECK(old.flashes == 1 && old.activated_by_hide == D::kOther);
+      // The fix: Notepad is activated while the picker is still the
+      // foreground window, then the picker goes. Windows chooses nothing and
+      // nothing flashes; the picker leaves the screen at once.
+      D d;
+      NewClose(d, off, D::kNotepad);
+      CHECK(d.log == (std::vector<std::string>{"activate", "put away"}));
+      CHECK(d.hidden_at == 0);
+      d.Sleep(500);
+      CHECK(d.Foreground() == D::kNotepad);
+      CHECK(d.flashes == 0 && d.activated_by_hide == 0);
+    }
+  }
+  {
+    // Esc with the history window on screen: it comes back without being
+    // activated, so the picker is still the foreground window after the
+    // restore, and Notepad is activated after it and ends in front of it.
+    // Activating Notepad first would let the restore put the history window
+    // over Notepad whenever Notepad activates before the restore moves the
+    // window (rule 5; here at once).
+    for (int ms : {0, 1, 15, 60}) {
+      D d;
+      d.activation_ms = ms;
+      NewClose(d, RestoreShow::kShowNoActivate, D::kNotepad);
+      CHECK(d.log == (std::vector<std::string>{"put away", "activate"}));
+      d.Sleep(500);
+      CHECK(d.Foreground() == D::kNotepad);
+      CHECK(d.history_on_screen && d.NotepadInFrontOfHistory());
+      CHECK(d.flashes == 0 && d.activated_by_hide == 0);
+    }
+    D first;
+    first.activation_ms = 0;
+    AlwaysActivateFirstClose(first, RestoreShow::kShowNoActivate, D::kNotepad);
+    first.Sleep(500);
+    CHECK(first.Foreground() == D::kNotepad);
+    CHECK(!first.NotepadInFrontOfHistory());
+  }
+  {
+    // Every desktop and every way the history window comes back: Notepad ends
+    // in front, nothing flashes, Windows chooses nothing, and Notepad is in
+    // front of the history window when that is on screen. The old order lost
+    // the focus exactly when the picker went off the screen, Windows picked
+    // another window and refused the late call.
+    int cases = 0;
+    for (RestoreShow show :
+         {RestoreShow::kHide, RestoreShow::kMinimizedNoActivate,
+          RestoreShow::kShowNoActivate}) {
+      const bool off = show != RestoreShow::kShowNoActivate;
+      for (uintptr_t next : {D::kOther, D::kNotepad, uintptr_t(0)}) {
+        for (bool refused : {true, false}) {
+          for (int ms : {0, 1, 15, 60}) {
+            D d;
+            d.next_on_hide = next;
+            d.background_refused = refused;
+            d.activation_ms = ms;
+            NewClose(d, show, D::kNotepad);
+            d.Sleep(500);
+            CHECK(d.Foreground() == D::kNotepad);
+            CHECK(d.flashes == 0 && d.activated_by_hide == 0);
+            if (off) {
+              CHECK(d.hidden_at == 0);
+            } else {
+              CHECK(d.NotepadInFrontOfHistory());
+            }
+            D old;
+            old.next_on_hide = next;
+            old.background_refused = refused;
+            old.activation_ms = ms;
+            OldOrderClose(old, show, D::kNotepad);
+            old.Sleep(500);
+            CHECK((old.Foreground() == D::kNotepad) ==
+                  !(off && next == D::kOther && refused));
+            cases++;
+          }
+        }
+      }
+    }
+    CHECK(cases == 3 * 3 * 2 * 4);
+  }
+  {
+    // No window to go back to (Kusunga itself was in front, or the window is
+    // gone): the picker is only put away, and nothing is activated by us.
+    for (RestoreShow show : {RestoreShow::kHide, RestoreShow::kShowActivate}) {
+      D d;
+      NewClose(d, show, 0);
+      CHECK(d.log == (std::vector<std::string>{"put away"}));
+    }
+    // The restores that take the picker off the screen.
+    CHECK(TakesPickerOffScreen(RestoreShow::kHide));
+    CHECK(TakesPickerOffScreen(RestoreShow::kMinimizedNoActivate));
+    CHECK(!TakesPickerOffScreen(RestoreShow::kShowNoActivate));
+    CHECK(!TakesPickerOffScreen(RestoreShow::kShowActivate));
+    CHECK(!TakesPickerOffScreen(RestoreShow::kShowMaximizedActivate));
   }
 
   if (failures == 0) std::printf("all picker policy checks passed\n");
