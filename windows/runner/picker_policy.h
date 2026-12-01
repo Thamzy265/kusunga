@@ -456,12 +456,14 @@ bool WaitUntil(PastePlatform& p, int limit_ms, Condition condition) {
 }
 
 // Write the text, bring the remembered window back while the picker is still
-// the foreground window, then hide the picker, confirm the window is in front
-// with its keyboard focus back (up to 500 ms), and only then send Ctrl+V: not
-// if the window is an administrator window (or its level is unknown), and not
-// before the picker's modifier keys are released (up to 300 ms, otherwise copy
-// only). Front and focus are checked again right before sending. Never sends
-// into our own window or into any window that is not in front.
+// the foreground window, then hide the picker. In copy-only mode that is all:
+// with no keys to send there is no focus to wait for (reviewer L2).
+// Otherwise confirm the window is in front with its keyboard focus back (up
+// to 500 ms), and only then send Ctrl+V: not if the window is an
+// administrator window (or its level is unknown), and not before the picker's
+// modifier keys are released (up to 300 ms, otherwise copy only). Front and
+// focus are checked again right before sending. Never sends into our own
+// window or into any window that is not in front.
 //
 // Why the window is activated before the picker hides (W7): hiding the active
 // window makes Windows activate another window of its own choosing (SW_HIDE),
@@ -486,12 +488,12 @@ inline PasteResult RunPaste(PastePlatform& p, const std::string& text,
   p.HidePicker();
   if (!written) return PasteResult::kFailed;
   if (!has_target) return PasteResult::kTargetGone;
+  if (!post) return PasteResult::kCopyOnly;
 
   const auto ready = [&] {
     return p.Foreground() == target && p.HasKeyboardFocus(target);
   };
   if (!WaitUntil(p, kFocusTimeoutMs, ready)) return PasteResult::kFocusTimeout;
-  if (!post) return PasteResult::kCopyOnly;
 
   switch (DecideSend(p.OwnIntegrity(), p.TargetIntegrity(target))) {
     case SendDecision::kElevated:

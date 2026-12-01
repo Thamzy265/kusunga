@@ -832,6 +832,13 @@ int main() {
     CHECK(RunPaste(p, "x", 200, false) == PasteResult::kCopyOnly);
     CHECK(p.Did("activate") && !p.Sent());
   }
+  {  // copy-only mode answers at once, even if the window never comes to the
+     // front: it has no keys to wait for (reviewer L2)
+    FakePlatform p;
+    p.front_after_ms = -1;
+    CHECK(RunPaste(p, "x", 200, false) == PasteResult::kCopyOnly);
+    CHECK(p.now == 0 && p.Did("activate") && !p.Sent());
+  }
   {  // administrator window: no keys are sent
     FakePlatform p;
     p.target_level = kHighRid;
@@ -1123,13 +1130,30 @@ int main() {
     }
   }
   {
-    // Copy-only mode brings Notepad back the same way and sends nothing.
+    // Copy-only mode brings Notepad back the same way and sends nothing. It
+    // answers at once: with no keys to send there is no focus to wait for
+    // (reviewer L2), and Notepad comes to the front as its activation
+    // completes.
     D d;
     CHECK(RunPaste(d, "x", D::kNotepad, false) == PasteResult::kCopyOnly);
     CHECK(!d.Did("send"));
     CHECK(d.log == (std::vector<std::string>{"write", "activate", "hide"}));
+    CHECK(d.now == 0);
     CHECK(d.flashes == 0 && d.activated_by_hide == 0);
+    d.Sleep(d.activation_ms);
     CHECK(d.Foreground() == D::kNotepad);
+    // Even when the focus would never be seen (a hung app, a focus that never
+    // comes back), copy only answers copyOnly, which Dart logs as
+    // pasteCopyOnly, not focusTimeout; the toast is the same "Copied".
+    D hung;
+    hung.notepad_activates = false;
+    CHECK(RunPaste(hung, "x", D::kNotepad, false) == PasteResult::kCopyOnly);
+    CHECK(hung.now == 0 && !hung.Did("send"));
+    D unfocused;
+    unfocused.notepad_focus_ms = -1;
+    CHECK(RunPaste(unfocused, "x", D::kNotepad, false) ==
+          PasteResult::kCopyOnly);
+    CHECK(unfocused.now == 0 && !unfocused.Did("send"));
   }
   {
     // Nothing to hand the focus to (no window, or Kusunga's own): the picker
