@@ -73,6 +73,7 @@ Windows (C++):
 3. On Enter: write `CF_UNICODETEXT` plus our own registered format `com.wnasoni.kusunga.self`; `SetForegroundWindow(remembered)` while the picker is still the foreground window, then hide the picker (it is no longer the active window, so Windows activates nothing else; W7); confirm with `GetForegroundWindow()` and `GetGUIThreadInfo()` for the foreground thread (not the thread `GetWindowThreadProcessId` names, which for a console window is its client's, with no input queue) that the window is in front with its keyboard focus back (up to 500 ms); then `SendInput` Ctrl+V.
 4. Before sending, compare integrity levels (`OpenProcessToken` + `TokenIntegrityLevel`). If the target is higher (admin), skip `SendInput` and show "Copied — press Ctrl+V to paste" (UIPI would block it silently).
 5. If the remembered window is gone: copy only and show the same toast.
+6. On Esc: give the focus back to the remembered window (E1). If the history window stays hidden or minimised, `SetForegroundWindow(remembered)` comes first, while the picker is still the foreground window, and the picker goes after it; if the history window comes back on screen, it is restored first (not activated) and the remembered window is activated after it, so it ends in front of the history window.
 
 Shortcut conflicts: `RegisterEventHotKey` / `RegisterHotKey` fail if the combination is taken; Kusunga shows "That shortcut is used by another app. Choose another." and keeps the previous one.
 
