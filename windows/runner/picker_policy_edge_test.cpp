@@ -198,12 +198,15 @@ int main() {
     CHECK(!p.Sent());
   }
 
-  // ---- order of the steps: write, hide, activate, then send ----
+  // ---- order of the steps: write, activate, hide, then send ----
+  // The window that was in front is activated while the picker is still the
+  // foreground window, and only then is the picker hidden (W7).
   {
     Fake p;
     RunPaste(p, "x", 200, true);
     CHECK(p.log.size() == 4);
-    CHECK(p.log[0] == "write" && p.log[1] == "hide" && p.log[2] == "activate");
+    CHECK(p.log[0] == "write" && p.log[1] == "activate" && p.log[2] == "hide");
+    CHECK(p.log[3].rfind("send", 0) == 0);
   }
 
   // ---- key names: every damaged form is refused ----

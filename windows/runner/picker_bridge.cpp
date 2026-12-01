@@ -548,6 +548,10 @@ void PickerBridge::HideToast() {
   RestoreWindow(false, false);
 }
 
+// kusunga::RunPaste activates the remembered window while the picker still
+// shows (W7), so the picker gets WA_INACTIVE in the middle of the flow:
+// pasting_ makes WindowDeactivated leave the picker to the flow, which hides
+// it right after.
 std::string PickerBridge::RunPasteFlow(const std::string& text, bool post,
                                        bool skip_history) {
   pasting_ = true;

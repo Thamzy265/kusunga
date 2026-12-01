@@ -353,9 +353,13 @@ class PastePlatform {
   virtual ~PastePlatform() = default;
   // Puts the text (UTF-8) on the clipboard with our own marker format.
   virtual bool WriteClipboard(const std::string& text) = 0;
+  // Hides the picker and puts the history window back (RunRestore). With a
+  // target, it comes after Activate (W7).
   virtual void HidePicker() = 0;
   // The window exists and is not one of ours.
   virtual bool IsUsableTarget(uintptr_t window) = 0;
+  // SetForegroundWindow on the window; called while the picker is still the
+  // foreground window, and never hides or moves the picker itself (W7).
   virtual void Activate(uintptr_t window) = 0;
   virtual uintptr_t Foreground() = 0;
   // The RID of the integrity level, 0 if it cannot be read.
@@ -413,20 +417,33 @@ bool WaitUntil(PastePlatform& p, int limit_ms, Condition condition) {
   }
 }
 
-// Write the text, hide the picker, bring the remembered window back, confirm
-// it is in front (up to 500 ms), and only then send Ctrl+V: not if the window
-// is an administrator window (or its level is unknown), and not before the
-// picker's modifier keys are released (up to 300 ms, otherwise copy only). The focus is checked
-// again right before sending. Never sends into our own window or into any
-// window that is not in front.
+// Write the text, bring the remembered window back while the picker is still
+// the foreground window, then hide the picker, confirm the window is in front
+// (up to 500 ms), and only then send Ctrl+V: not if the window is an
+// administrator window (or its level is unknown), and not before the picker's
+// modifier keys are released (up to 300 ms, otherwise copy only). The focus is
+// checked again right before sending. Never sends into our own window or into
+// any window that is not in front.
+//
+// Why the window is activated before the picker hides (W7): hiding the active
+// window makes Windows activate another window of its own choosing (SW_HIDE),
+// and the foreground goes with it. The window then got its activation from
+// that hand-off, and SetForegroundWindow from a process that is no longer in
+// front could be refused, so the paste depended on what Windows happened to
+// pick. Asked for while the picker is in front, the activation is allowed (the
+// foreground process may set the foreground window) and is the only one; the
+// picker is then no longer the active window, so hiding it activates nothing
+// else. With no text or no target there is nothing to hand the focus to: the
+// picker hides, and Windows picks the next window.
 inline PasteResult RunPaste(PastePlatform& p, const std::string& text,
                             uintptr_t target, bool post) {
   const bool written = p.WriteClipboard(text);
+  const bool has_target = written && target != 0 && p.IsUsableTarget(target);
+  if (has_target) p.Activate(target);
   p.HidePicker();
   if (!written) return PasteResult::kFailed;
+  if (!has_target) return PasteResult::kTargetGone;
 
-  if (target == 0 || !p.IsUsableTarget(target)) return PasteResult::kTargetGone;
-  p.Activate(target);
   if (!WaitUntil(p, kFocusTimeoutMs, [&] { return p.Foreground() == target; })) {
     return PasteResult::kFocusTimeout;
   }

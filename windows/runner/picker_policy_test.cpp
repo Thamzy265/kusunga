@@ -134,6 +134,169 @@ class FakeRestoreWindow : public RestorePlatform {
   bool Agrees() const { return on_screen == ((style & kStyleVisible) != 0); }
 };
 
+// A pretend desktop for the paste's focus hand-off (W7), with the Windows
+// rules behind that bug (Microsoft Learn, SetForegroundWindow and ShowWindow;
+// Raymond Chen, "Why does calling SetForegroundWindow immediately followed by
+// GetForegroundWindow not return the same window back?", 2016, and "Be
+// careful that your splash screen doesn't squander the foreground love",
+// 2010):
+//  1. Hiding the active window activates another window ("SW_HIDE: Hides the
+//     window and activates another window"). Windows picks it from the Z
+//     order, and the foreground goes with it to that window's process.
+//     Hiding a window that is not the active one activates nothing.
+//  2. The foreground process may set the foreground window. Another process
+//     may be refused (unless there is no foreground window at all): the
+//     window does not come forward, and its taskbar button flashes instead.
+//  3. The foreground input queue changes at once, but the window activates a
+//     little later, in its own thread; until then GetForegroundWindow returns
+//     no window.
+//  4. Ctrl+V goes to the window in front when it is sent.
+// When the user picks, the picker is the foreground window: the pick key or
+// click went to it.
+class FakeDesktop : public PastePlatform {
+ public:
+  static constexpr uintptr_t kPicker = 100;
+  static constexpr uintptr_t kNotepad = 200;  // the window that was in front
+  static constexpr uintptr_t kOther = 300;    // another app's window
+
+  // The desktop, as each test sets it.
+  // The window Windows activates when the active picker is hidden (0: none).
+  uintptr_t next_on_hide = kOther;
+  // Rule 2: a call from a process that is not the foreground process is
+  // refused.
+  bool background_refused = true;
+  // Even the foreground process is refused (the documentation allows it).
+  bool refuse_all = false;
+  // False: Notepad's activation never completes (a hung app).
+  bool notepad_activates = true;
+  int activation_ms = 15;       // rule 3
+  int modifiers_until_ms = -1;  // Ctrl still held until then (Ctrl+number)
+  bool write_ok = true;
+
+  // What happened.
+  std::vector<std::string> log;
+  int now = 0;
+  int hidden_at = -1;               // when the picker left the screen
+  int flashes = 0;                  // refused activations (rule 2)
+  uintptr_t activated_by_hide = 0;  // what Windows chose when the picker hid
+  uintptr_t pasted_into = 0;        // the window that got Ctrl+V
+  std::string written;
+
+  // The user clicks back into Notepad and presses the shortcut again: the
+  // picker shows and is the foreground window.
+  void Reopen() {
+    log.clear();
+    hidden_at = -1;
+    pasted_into = 0;
+    activated_by_hide = 0;
+    queue_ = kPicker;
+    front_ = kPicker;
+    pending_ = 0;
+  }
+
+  bool WriteClipboard(const std::string& text) override {
+    log.push_back("write");
+    written = text;
+    return write_ok;
+  }
+  void HidePicker() override {
+    log.push_back("hide");
+    if (hidden_at >= 0) return;
+    hidden_at = now;
+    if (queue_ != kPicker) return;  // not the active window: rule 1
+    activated_by_hide = next_on_hide;
+    HandTo(next_on_hide);
+  }
+  bool IsUsableTarget(uintptr_t window) override {
+    return window == kNotepad || window == kOther;
+  }
+  void Activate(uintptr_t window) override {
+    log.push_back("activate");
+    Settle();
+    if (queue_ == window) return;  // in front already, or about to be
+    const bool allowed =
+        !refuse_all && (queue_ == kPicker || queue_ == 0 || !background_refused);
+    if (!allowed) {
+      flashes++;
+      log.push_back("flash");
+      return;
+    }
+    HandTo(window);
+  }
+  uintptr_t Foreground() override {
+    Settle();
+    return front_;
+  }
+  uint32_t OwnIntegrity() override { return kMediumRid; }
+  uint32_t TargetIntegrity(uintptr_t) override { return kMediumRid; }
+  bool ModifiersDown() override {
+    return modifiers_until_ms >= 0 && now < modifiers_until_ms;
+  }
+  void SendPaste() override {
+    Settle();
+    pasted_into = front_;
+    log.push_back("send");
+  }
+  void Sleep(int ms) override { now += ms; }
+  int NowMs() override { return now; }
+
+  bool Did(const char* what) const {
+    for (const auto& l : log)
+      if (l == what) return true;
+    return false;
+  }
+
+ private:
+  uintptr_t queue_ = kPicker;  // whose input queue is the foreground queue
+  uintptr_t front_ = kPicker;  // what GetForegroundWindow returns
+  uintptr_t pending_ = 0;      // the activation on its way (rule 3)
+  int pending_at_ = 0;
+
+  // The foreground queue goes to [window] now; the window activates later.
+  // An activation still on its way is overtaken and never completes.
+  void HandTo(uintptr_t window) {
+    queue_ = window;
+    front_ = 0;
+    pending_ = window;
+    pending_at_ = now + activation_ms;
+  }
+  void Settle() {
+    if (pending_ == 0 || now < pending_at_) return;
+    if (pending_ != kNotepad || notepad_activates) front_ = pending_;
+    pending_ = 0;
+  }
+};
+
+// RunPaste as it was from 7893346 (W5) to c56c36b: the picker was hidden
+// before the window that had been in front was activated. Kept to show that
+// FakeDesktop sees W7.
+PasteResult OldOrderPaste(PastePlatform& p, const std::string& text,
+                          uintptr_t target, bool post) {
+  const bool written = p.WriteClipboard(text);
+  p.HidePicker();
+  if (!written) return PasteResult::kFailed;
+  if (target == 0 || !p.IsUsableTarget(target)) return PasteResult::kTargetGone;
+  p.Activate(target);
+  if (!WaitUntil(p, kFocusTimeoutMs, [&] { return p.Foreground() == target; })) {
+    return PasteResult::kFocusTimeout;
+  }
+  if (!post) return PasteResult::kCopyOnly;
+  switch (DecideSend(p.OwnIntegrity(), p.TargetIntegrity(target))) {
+    case SendDecision::kElevated:
+      return PasteResult::kTargetElevated;
+    case SendDecision::kUnknown:
+      return PasteResult::kCopyOnly;
+    case SendDecision::kSend:
+      break;
+  }
+  if (!WaitUntil(p, kModifierTimeoutMs, [&] { return !p.ModifiersDown(); })) {
+    return PasteResult::kCopyOnly;
+  }
+  if (p.Foreground() != target) return PasteResult::kFocusTimeout;
+  p.SendPaste();
+  return PasteResult::kPasted;
+}
+
 int main() {
   // ---- shortcut keys ----
   uint32_t vk = 0;
@@ -438,7 +601,8 @@ int main() {
     FakePlatform p;
     CHECK(RunPaste(p, "hello", 200, true) == PasteResult::kPasted);
     CHECK(p.log.size() >= 4);
-    CHECK(p.log[0] == "write" && p.log[1] == "hide" && p.log[2] == "activate");
+    // The window that was in front is activated before the picker hides (W7).
+    CHECK(p.log[0] == "write" && p.log[1] == "activate" && p.log[2] == "hide");
     CHECK(p.Sent());
     CHECK(p.written == "hello");
   }
@@ -545,6 +709,196 @@ int main() {
     CHECK(std::string(PasteResultName(PasteResult::kCopyOnly)) == "copyOnly");
     CHECK(std::string(PasteResultName(PasteResult::kFailed)) == "failed");
     CHECK(std::string(PasteResultName(PasteResult::kNoPermission)) == "noPermission");
+  }
+
+  // ---- W7: a pick pastes into the window that was in front ----
+  using D = FakeDesktop;
+  {
+    // The pretend desktop keeps its rules. Rule 1: hiding the active picker
+    // activates the window Windows picks; rule 3: only after a moment.
+    D d;
+    d.HidePicker();
+    CHECK(d.activated_by_hide == D::kOther);
+    CHECK(d.Foreground() == 0);
+    d.Sleep(d.activation_ms);
+    CHECK(d.Foreground() == D::kOther);
+    // Rule 2: the picker's process is no longer the foreground process, so
+    // its call is refused and Notepad's taskbar button flashes.
+    d.Activate(D::kNotepad);
+    CHECK(d.flashes == 1);
+    d.Sleep(100);
+    CHECK(d.Foreground() == D::kOther);
+    // The foreground process may set the foreground window, and a picker
+    // that is no longer the active window hands nothing on when it hides.
+    D e;
+    e.Activate(D::kNotepad);
+    CHECK(e.flashes == 0 && e.Foreground() == 0);
+    e.HidePicker();
+    CHECK(e.activated_by_hide == 0);
+    e.Sleep(e.activation_ms);
+    CHECK(e.Foreground() == D::kNotepad);
+    // With no foreground window at all, anyone may set it.
+    D f;
+    f.next_on_hide = 0;
+    f.HidePicker();
+    f.Activate(D::kNotepad);
+    CHECK(f.flashes == 0);
+    f.Sleep(f.activation_ms);
+    CHECK(f.Foreground() == D::kNotepad);
+  }
+  {
+    // The model sees W7. The old order hid the picker first: Windows gave the
+    // foreground to a window of its own choosing, and the activation asked
+    // for afterwards came from a process that was no longer in front. It is
+    // refused, Notepad's taskbar button flashes, the 500 ms wait runs out,
+    // and nothing is pasted.
+    D d;
+    CHECK(OldOrderPaste(d, "x", D::kNotepad, true) == PasteResult::kFocusTimeout);
+    CHECK(d.pasted_into == 0 && !d.Did("send"));
+    CHECK(d.flashes == 1);
+    CHECK(d.activated_by_hide == D::kOther);
+    CHECK(d.Foreground() == D::kOther);
+    // Why only sometimes: the old order still pasted when Windows happened to
+    // pick Notepad, or let the late call through.
+    D a;
+    a.next_on_hide = D::kNotepad;
+    CHECK(OldOrderPaste(a, "x", D::kNotepad, true) == PasteResult::kPasted);
+    CHECK(a.pasted_into == D::kNotepad);
+    D b;
+    b.background_refused = false;
+    CHECK(OldOrderPaste(b, "x", D::kNotepad, true) == PasteResult::kPasted);
+    CHECK(b.pasted_into == D::kNotepad);
+  }
+  {
+    // The fix: Notepad is activated while the picker is still the foreground
+    // window, then the picker hides. Windows chooses nothing, nothing flashes,
+    // and Ctrl+V goes to Notepad. The picker leaves the screen at once, not
+    // after the wait.
+    D d;
+    CHECK(RunPaste(d, "hello", D::kNotepad, true) == PasteResult::kPasted);
+    CHECK(d.pasted_into == D::kNotepad);
+    CHECK(d.flashes == 0);
+    CHECK(d.activated_by_hide == 0);
+    CHECK(d.log == (std::vector<std::string>{"write", "activate", "hide", "send"}));
+    CHECK(d.hidden_at == 0);
+    CHECK(d.Foreground() == D::kNotepad);
+    CHECK(d.written == "hello");
+  }
+  {
+    // Every desktop: whichever window Windows would pick, whether a late call
+    // would be refused, however long Notepad takes to activate, with Enter or
+    // with Ctrl still held (Ctrl+number). The new order always pastes into
+    // Notepad; the old one failed exactly when Windows picked another window
+    // and refused the late call.
+    int cases = 0;
+    for (uintptr_t next : {D::kOther, D::kNotepad, uintptr_t(0)}) {
+      for (bool refused : {true, false}) {
+        for (int ms : {0, 1, 10, 15, 60, 250, 490}) {
+          for (int held : {-1, 150, 299}) {
+            D d;
+            d.next_on_hide = next;
+            d.background_refused = refused;
+            d.activation_ms = ms;
+            d.modifiers_until_ms = held;
+            CHECK(RunPaste(d, "x", D::kNotepad, true) == PasteResult::kPasted);
+            CHECK(d.pasted_into == D::kNotepad);
+            CHECK(d.flashes == 0 && d.activated_by_hide == 0);
+            CHECK(d.hidden_at == 0);
+            D old;
+            old.next_on_hide = next;
+            old.background_refused = refused;
+            old.activation_ms = ms;
+            old.modifiers_until_ms = held;
+            const bool old_pasted =
+                OldOrderPaste(old, "x", D::kNotepad, true) == PasteResult::kPasted;
+            CHECK(old_pasted == !(next == D::kOther && refused));
+            cases++;
+          }
+        }
+      }
+    }
+    CHECK(cases == 3 * 2 * 7 * 3);
+  }
+  {
+    // Ten picks in a row, with Windows' own choice changing between them as
+    // the Z order does: the old order pasted only now and then, the new one
+    // every time.
+    D old;
+    int old_pasted = 0;
+    for (int i = 0; i < 10; i++) {
+      old.Reopen();
+      old.next_on_hide = i % 2 == 0 ? D::kOther : D::kNotepad;
+      if (OldOrderPaste(old, "x", D::kNotepad, true) == PasteResult::kPasted) {
+        old_pasted++;
+      }
+    }
+    CHECK(old_pasted == 5);
+    D d;
+    for (int i = 0; i < 10; i++) {
+      d.Reopen();
+      d.next_on_hide = i % 2 == 0 ? D::kOther : D::kNotepad;
+      CHECK(RunPaste(d, "x", D::kNotepad, true) == PasteResult::kPasted);
+      CHECK(d.pasted_into == D::kNotepad);
+      CHECK(d.hidden_at >= 0 && d.activated_by_hide == 0);
+    }
+    CHECK(d.flashes == 0);
+  }
+  {
+    // Notepad cannot take the focus (a hung app): the wait runs out, no key
+    // is sent, the text stays on the clipboard and the picker is gone. Dart
+    // shows the "Copied" toast for focusTimeout: never a silent no-op.
+    D d;
+    d.notepad_activates = false;
+    CHECK(RunPaste(d, "x", D::kNotepad, true) == PasteResult::kFocusTimeout);
+    CHECK(!d.Did("send") && d.pasted_into == 0);
+    CHECK(d.written == "x");
+    CHECK(d.hidden_at == 0);
+    CHECK(d.now >= 500 && d.now <= 510);
+    CHECK(d.activated_by_hide == 0);
+  }
+  {
+    // Windows refuses even the foreground process (its documentation allows
+    // that): the picker still hides, and a paste happens only if Windows
+    // itself then puts Notepad in front, never into another window.
+    for (uintptr_t next : {D::kOther, D::kNotepad, uintptr_t(0)}) {
+      D d;
+      d.refuse_all = true;
+      d.next_on_hide = next;
+      const PasteResult r = RunPaste(d, "x", D::kNotepad, true);
+      if (next == D::kNotepad) {
+        CHECK(r == PasteResult::kPasted && d.pasted_into == D::kNotepad);
+      } else {
+        CHECK(r == PasteResult::kFocusTimeout);
+        CHECK(!d.Did("send") && d.pasted_into == 0);
+      }
+      CHECK(d.hidden_at == 0);
+    }
+  }
+  {
+    // Copy-only mode brings Notepad back the same way and sends nothing.
+    D d;
+    CHECK(RunPaste(d, "x", D::kNotepad, false) == PasteResult::kCopyOnly);
+    CHECK(!d.Did("send"));
+    CHECK(d.log == (std::vector<std::string>{"write", "activate", "hide"}));
+    CHECK(d.flashes == 0 && d.activated_by_hide == 0);
+    CHECK(d.Foreground() == D::kNotepad);
+  }
+  {
+    // Nothing to hand the focus to (no window, or Kusunga's own): the picker
+    // hides and Windows picks the next window, as before W7.
+    D none;
+    CHECK(RunPaste(none, "x", 0, true) == PasteResult::kTargetGone);
+    CHECK(!none.Did("activate") && !none.Did("send"));
+    CHECK(none.hidden_at == 0 && none.activated_by_hide == D::kOther);
+    D ours;
+    CHECK(RunPaste(ours, "x", D::kPicker, true) == PasteResult::kTargetGone);
+    CHECK(!ours.Did("activate") && !ours.Did("send") && ours.hidden_at == 0);
+    // The text cannot be written: the picker hides, nothing is activated.
+    D failed;
+    failed.write_ok = false;
+    CHECK(RunPaste(failed, "x", D::kNotepad, true) == PasteResult::kFailed);
+    CHECK(!failed.Did("activate") && !failed.Did("send"));
+    CHECK(failed.hidden_at == 0);
   }
 
   if (failures == 0) std::printf("all picker policy checks passed\n");

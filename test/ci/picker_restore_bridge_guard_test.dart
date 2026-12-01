@@ -197,6 +197,41 @@ void main() {
     },
   );
 
+  // W7: kusunga::RunPaste activates the remembered window while the picker is
+  // still the foreground window, and hides the picker after that. The policy
+  // tests (picker_policy_test.cpp, FakeDesktop) assume these Windows calls.
+  test('the paste flow keeps the hand-off the policy tests assume (W7)', () {
+    // The flow runs as one piece with pasting_ set: the activation sends the
+    // still-showing picker WA_INACTIVE, which must not dismiss it.
+    final flow = _squash(_body(src, 'std::string PickerBridge::RunPasteFlow('));
+    _expectInOrder(
+      'RunPasteFlow',
+      flow,
+      'pasting_ = true;',
+      'kusunga::RunPaste(',
+    );
+    _expectInOrder(
+      'RunPasteFlow',
+      flow,
+      'kusunga::RunPaste(',
+      'pasting_ = false;',
+    );
+    expect('kusunga::RunPaste('.allMatches(src).length, 1);
+    // Activate only activates: it never hides, moves or restores the picker.
+    final activate = _squash(
+      _body(src, 'void Activate(uintptr_t window) override'),
+    );
+    expect(activate, contains('::SetForegroundWindow(hwnd);'));
+    for (final call in ['bridge_', 'window_', 'SW_HIDE', 'SetWindowPos']) {
+      expect(activate, isNot(contains(call)), reason: 'Activate uses $call');
+    }
+    // "In front" is GetForegroundWindow, nothing else.
+    expect(
+      _squash(_body(src, 'uintptr_t Foreground() override')),
+      contains('return reinterpret_cast<uintptr_t>(::GetForegroundWindow());'),
+    );
+  });
+
   test(
     'the style is written back only by RestorePlatform and ApplySmallShape',
     () {
