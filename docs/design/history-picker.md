@@ -70,7 +70,7 @@ Mac (Swift, inside the App Sandbox):
 Windows (C++):
 1. Shortcut via `RegisterHotKey` on the main window.
 2. On the shortcut: remember `GetForegroundWindow()`; show the picker; Kusunga gets foreground because it handled the hotkey.
-3. On Enter: write `CF_UNICODETEXT` plus our own registered format `com.wnasoni.kusunga.self`; `SetForegroundWindow(remembered)` while the picker is still the foreground window, then hide the picker (it is no longer the active window, so Windows activates nothing else; W7); confirm with `GetForegroundWindow()` (up to 500 ms); then `SendInput` Ctrl+V.
+3. On Enter: write `CF_UNICODETEXT` plus our own registered format `com.wnasoni.kusunga.self`; `SetForegroundWindow(remembered)` while the picker is still the foreground window, then hide the picker (it is no longer the active window, so Windows activates nothing else; W7); confirm with `GetForegroundWindow()` and `GetGUIThreadInfo()` that the window is in front with its keyboard focus back (up to 500 ms); then `SendInput` Ctrl+V.
 4. Before sending, compare integrity levels (`OpenProcessToken` + `TokenIntegrityLevel`). If the target is higher (admin), skip `SendInput` and show "Copied — press Ctrl+V to paste" (UIPI would block it silently).
 5. If the remembered window is gone: copy only and show the same toast.
 

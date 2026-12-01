@@ -198,8 +198,10 @@ void main() {
   );
 
   // W7: kusunga::RunPaste activates the remembered window while the picker is
-  // still the foreground window, and hides the picker after that. The policy
-  // tests (picker_policy_test.cpp, FakeDesktop) assume these Windows calls.
+  // still the foreground window, hides the picker after that, and sends
+  // Ctrl+V only once the window is in front with its keyboard focus back. The
+  // policy tests (picker_policy_test.cpp, FakeDesktop) assume these Windows
+  // calls.
   test('the paste flow keeps the hand-off the policy tests assume (W7)', () {
     // The flow runs as one piece with pasting_ set: the activation sends the
     // still-showing picker WA_INACTIVE, which must not dismiss it.
@@ -225,6 +227,18 @@ void main() {
     for (final call in ['bridge_', 'window_', 'SW_HIDE', 'SetWindowPos']) {
       expect(activate, isNot(contains(call)), reason: 'Activate uses $call');
     }
+    // The focus check: the window is its thread's active window and that
+    // thread has a focus window.
+    final focus = _squash(
+      _body(src, 'bool HasKeyboardFocus(uintptr_t window) override'),
+    );
+    expect(focus, contains('::GetWindowThreadProcessId(hwnd, nullptr)'));
+    expect(focus, contains('info.cbSize = static_cast<DWORD>(sizeof(info));'));
+    expect(focus, contains('::GetGUIThreadInfo(thread, &info)'));
+    expect(
+      focus,
+      contains('return info.hwndActive == hwnd && info.hwndFocus != nullptr;'),
+    );
     // "In front" is GetForegroundWindow, nothing else.
     expect(
       _squash(_body(src, 'uintptr_t Foreground() override')),

@@ -361,7 +361,14 @@ class PastePlatform {
   // SetForegroundWindow on the window; called while the picker is still the
   // foreground window, and never hides or moves the picker itself (W7).
   virtual void Activate(uintptr_t window) = 0;
+  // GetForegroundWindow: the window counts as in front once it is active,
+  // which can be before its own thread has put its keyboard focus back.
   virtual uintptr_t Foreground() = 0;
+  // The window is its thread's active window and that thread has a window
+  // with the keyboard focus (GetGUIThreadInfo). Keys sent while there is no
+  // focus window go to the active window as WM_SYSKEYDOWN, which no app takes
+  // as a paste (W7).
+  virtual bool HasKeyboardFocus(uintptr_t window) = 0;
   // The RID of the integrity level, 0 if it cannot be read.
   virtual uint32_t OwnIntegrity() = 0;
   virtual uint32_t TargetIntegrity(uintptr_t window) = 0;
@@ -419,11 +426,11 @@ bool WaitUntil(PastePlatform& p, int limit_ms, Condition condition) {
 
 // Write the text, bring the remembered window back while the picker is still
 // the foreground window, then hide the picker, confirm the window is in front
-// (up to 500 ms), and only then send Ctrl+V: not if the window is an
-// administrator window (or its level is unknown), and not before the picker's
-// modifier keys are released (up to 300 ms, otherwise copy only). The focus is
-// checked again right before sending. Never sends into our own window or into
-// any window that is not in front.
+// with its keyboard focus back (up to 500 ms), and only then send Ctrl+V: not
+// if the window is an administrator window (or its level is unknown), and not
+// before the picker's modifier keys are released (up to 300 ms, otherwise copy
+// only). Front and focus are checked again right before sending. Never sends
+// into our own window or into any window that is not in front.
 //
 // Why the window is activated before the picker hides (W7): hiding the active
 // window makes Windows activate another window of its own choosing (SW_HIDE),
@@ -435,6 +442,11 @@ bool WaitUntil(PastePlatform& p, int limit_ms, Condition condition) {
 // picker is then no longer the active window, so hiding it activates nothing
 // else. With no text or no target there is nothing to hand the focus to: the
 // picker hides, and Windows picks the next window.
+//
+// Why the focus is checked too (W7): GetForegroundWindow names the window as
+// soon as it is active, before its own thread may have put its keyboard focus
+// back. A Ctrl+V sent then reaches no focus window and is lost, while the
+// flow would say "pasted" and show no toast.
 inline PasteResult RunPaste(PastePlatform& p, const std::string& text,
                             uintptr_t target, bool post) {
   const bool written = p.WriteClipboard(text);
@@ -444,9 +456,10 @@ inline PasteResult RunPaste(PastePlatform& p, const std::string& text,
   if (!written) return PasteResult::kFailed;
   if (!has_target) return PasteResult::kTargetGone;
 
-  if (!WaitUntil(p, kFocusTimeoutMs, [&] { return p.Foreground() == target; })) {
-    return PasteResult::kFocusTimeout;
-  }
+  const auto ready = [&] {
+    return p.Foreground() == target && p.HasKeyboardFocus(target);
+  };
+  if (!WaitUntil(p, kFocusTimeoutMs, ready)) return PasteResult::kFocusTimeout;
   if (!post) return PasteResult::kCopyOnly;
 
   switch (DecideSend(p.OwnIntegrity(), p.TargetIntegrity(target))) {
@@ -463,7 +476,7 @@ inline PasteResult RunPaste(PastePlatform& p, const std::string& text,
   if (!WaitUntil(p, kModifierTimeoutMs, [&] { return !p.ModifiersDown(); })) {
     return PasteResult::kCopyOnly;
   }
-  if (p.Foreground() != target) return PasteResult::kFocusTimeout;
+  if (!ready()) return PasteResult::kFocusTimeout;
   p.SendPaste();
   return PasteResult::kPasted;
 }

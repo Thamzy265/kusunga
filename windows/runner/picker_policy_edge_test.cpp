@@ -57,6 +57,9 @@ class Fake : public PastePlatform {
     }
     return foreground;
   }
+  // The focus comes back with the activation here (picker_policy_test.cpp's
+  // FakeDesktop tests a late focus, W7).
+  bool HasKeyboardFocus(uintptr_t) override { return true; }
   uint32_t OwnIntegrity() override { return own; }
   uint32_t TargetIntegrity(uintptr_t) override { return target; }
   bool ModifiersDown() override {

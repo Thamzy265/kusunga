@@ -55,6 +55,9 @@ class FakePlatform : public PastePlatform {
     if (steal_at_ms >= 0 && now >= steal_at_ms) foreground = 300;
     return foreground;
   }
+  // The focus comes back with the activation here (FakeDesktop tests a late
+  // focus, W7).
+  bool HasKeyboardFocus(uintptr_t) override { return true; }
   uint32_t OwnIntegrity() override { return own_level; }
   uint32_t TargetIntegrity(uintptr_t) override { return target_level; }
   bool ModifiersDown() override {
@@ -149,8 +152,12 @@ class FakeRestoreWindow : public RestorePlatform {
 //     window does not come forward, and its taskbar button flashes instead.
 //  3. The foreground input queue changes at once, but the window activates a
 //     little later, in its own thread; until then GetForegroundWindow returns
-//     no window.
-//  4. Ctrl+V goes to the window in front when it is sent.
+//     no window. GetForegroundWindow names the window as soon as it is
+//     active; its keyboard focus is put back by its own thread, which can
+//     take longer (GetGUIThreadInfo shows it: hwndFocus).
+//  4. Ctrl+V goes to the window in front when it is sent, to the window that
+//     has the keyboard focus. With no focus window the keys go to the active
+//     window as WM_SYSKEYDOWN, which no app takes as a paste: they are lost.
 // When the user picks, the picker is the foreground window: the pick key or
 // click went to it.
 class FakeDesktop : public PastePlatform {
@@ -169,6 +176,11 @@ class FakeDesktop : public PastePlatform {
   bool refuse_all = false;
   // False: Notepad's activation never completes (a hung app).
   bool notepad_activates = true;
+  // Notepad's focus comes back this long after it is active (rule 3); -1:
+  // never.
+  int notepad_focus_ms = 0;
+  // Notepad's focus goes away at this time (absolute ms; -1: never).
+  int notepad_focus_lost_at = -1;
   int activation_ms = 15;       // rule 3
   int modifiers_until_ms = -1;  // Ctrl still held until then (Ctrl+number)
   bool write_ok = true;
@@ -180,17 +192,20 @@ class FakeDesktop : public PastePlatform {
   int flashes = 0;                  // refused activations (rule 2)
   uintptr_t activated_by_hide = 0;  // what Windows chose when the picker hid
   uintptr_t pasted_into = 0;        // the window that got Ctrl+V
+  bool keys_lost = false;           // Ctrl+V reached no focus window (rule 4)
   std::string written;
 
   // The user clicks back into Notepad and presses the shortcut again: the
-  // picker shows and is the foreground window.
+  // picker shows and is the foreground window, with the focus.
   void Reopen() {
     log.clear();
     hidden_at = -1;
     pasted_into = 0;
+    keys_lost = false;
     activated_by_hide = 0;
     queue_ = kPicker;
     front_ = kPicker;
+    focus_at_ = now;
     pending_ = 0;
   }
 
@@ -227,6 +242,10 @@ class FakeDesktop : public PastePlatform {
     Settle();
     return front_;
   }
+  bool HasKeyboardFocus(uintptr_t window) override {
+    Settle();
+    return front_ == window && Focused();
+  }
   uint32_t OwnIntegrity() override { return kMediumRid; }
   uint32_t TargetIntegrity(uintptr_t) override { return kMediumRid; }
   bool ModifiersDown() override {
@@ -234,8 +253,12 @@ class FakeDesktop : public PastePlatform {
   }
   void SendPaste() override {
     Settle();
-    pasted_into = front_;
     log.push_back("send");
+    if (front_ != 0 && Focused()) {
+      pasted_into = front_;
+    } else {
+      keys_lost = true;  // rule 4
+    }
   }
   void Sleep(int ms) override { now += ms; }
   int NowMs() override { return now; }
@@ -249,6 +272,7 @@ class FakeDesktop : public PastePlatform {
  private:
   uintptr_t queue_ = kPicker;  // whose input queue is the foreground queue
   uintptr_t front_ = kPicker;  // what GetForegroundWindow returns
+  int focus_at_ = 0;           // when the window in front has its focus back
   uintptr_t pending_ = 0;      // the activation on its way (rule 3)
   int pending_at_ = 0;
 
@@ -257,13 +281,27 @@ class FakeDesktop : public PastePlatform {
   void HandTo(uintptr_t window) {
     queue_ = window;
     front_ = 0;
+    focus_at_ = -1;
     pending_ = window;
     pending_at_ = now + activation_ms;
   }
   void Settle() {
     if (pending_ == 0 || now < pending_at_) return;
-    if (pending_ != kNotepad || notepad_activates) front_ = pending_;
+    if (pending_ != kNotepad || notepad_activates) {
+      front_ = pending_;
+      focus_at_ = pending_at_;
+      if (front_ == kNotepad) {
+        focus_at_ = notepad_focus_ms < 0 ? -1 : pending_at_ + notepad_focus_ms;
+      }
+    }
     pending_ = 0;
+  }
+  bool Focused() const {
+    if (front_ == kNotepad && notepad_focus_lost_at >= 0 &&
+        now >= notepad_focus_lost_at) {
+      return false;
+    }
+    return focus_at_ >= 0 && now >= focus_at_;
   }
 };
 
@@ -745,6 +783,19 @@ int main() {
     CHECK(f.flashes == 0);
     f.Sleep(f.activation_ms);
     CHECK(f.Foreground() == D::kNotepad);
+    // Rule 3: GetForegroundWindow names Notepad before its focus is back;
+    // rule 4: a Ctrl+V sent then is lost.
+    D g;
+    g.notepad_focus_ms = 8;
+    g.Activate(D::kNotepad);
+    g.Sleep(g.activation_ms);
+    CHECK(g.Foreground() == D::kNotepad && !g.HasKeyboardFocus(D::kNotepad));
+    g.SendPaste();
+    CHECK(g.keys_lost && g.pasted_into == 0);
+    g.Sleep(8);
+    CHECK(g.HasKeyboardFocus(D::kNotepad));
+    g.SendPaste();
+    CHECK(g.pasted_into == D::kNotepad);
   }
   {
     // The model sees W7. The old order hid the picker first: Windows gave the
@@ -770,6 +821,48 @@ int main() {
     CHECK(b.pasted_into == D::kNotepad);
   }
   {
+    // The PM's answer: after a pick, no "Copied" toast and nothing in
+    // Notepad. The old flow answered "pasted": GetForegroundWindow named
+    // Notepad (Windows had handed it the activation when the picker hid), so
+    // Ctrl+V went out before Notepad had its keyboard focus back.
+    D d;
+    d.next_on_hide = D::kNotepad;
+    d.notepad_focus_ms = 8;
+    CHECK(OldOrderPaste(d, "x", D::kNotepad, true) == PasteResult::kPasted);
+    CHECK(d.keys_lost && d.pasted_into == 0);
+    // The fix sends only once Notepad is in front with its focus back.
+    D e;
+    e.next_on_hide = D::kNotepad;
+    e.notepad_focus_ms = 8;
+    CHECK(RunPaste(e, "x", D::kNotepad, true) == PasteResult::kPasted);
+    CHECK(!e.keys_lost && e.pasted_into == D::kNotepad);
+  }
+  {
+    // Notepad's focus never comes back: the old flow lost the keys and said
+    // "pasted"; now the wait runs out and the "Copied" toast shows.
+    D old;
+    old.notepad_focus_ms = -1;
+    old.background_refused = false;
+    CHECK(OldOrderPaste(old, "x", D::kNotepad, true) == PasteResult::kPasted);
+    CHECK(old.keys_lost);
+    // (Windows would pick Notepad itself here, so only the focus check stops
+    // the send.)
+    D d;
+    d.next_on_hide = D::kNotepad;
+    d.notepad_focus_ms = -1;
+    CHECK(RunPaste(d, "x", D::kNotepad, true) == PasteResult::kFocusTimeout);
+    CHECK(!d.Did("send") && !d.keys_lost);
+    CHECK(d.now >= 500 && d.now <= 510);
+    // The focus goes away while Ctrl is still held: the check right before
+    // sending sees it, and nothing is sent.
+    D late;
+    late.next_on_hide = D::kNotepad;
+    late.modifiers_until_ms = 200;
+    late.notepad_focus_lost_at = 100;
+    CHECK(RunPaste(late, "x", D::kNotepad, true) == PasteResult::kFocusTimeout);
+    CHECK(!late.Did("send") && !late.keys_lost);
+  }
+  {
     // The fix: Notepad is activated while the picker is still the foreground
     // window, then the picker hides. Windows chooses nothing, nothing flashes,
     // and Ctrl+V goes to Notepad. The picker leaves the screen at once, not
@@ -786,38 +879,43 @@ int main() {
   }
   {
     // Every desktop: whichever window Windows would pick, whether a late call
-    // would be refused, however long Notepad takes to activate, with Enter or
-    // with Ctrl still held (Ctrl+number). The new order always pastes into
-    // Notepad; the old one failed exactly when Windows picked another window
-    // and refused the late call.
+    // would be refused, however long Notepad takes to activate and to get its
+    // focus back, with Enter or with Ctrl still held (Ctrl+number). The new
+    // flow always pastes into Notepad and never loses the keys; the old one
+    // timed out exactly when Windows picked another window and refused the
+    // late call.
     int cases = 0;
     for (uintptr_t next : {D::kOther, D::kNotepad, uintptr_t(0)}) {
       for (bool refused : {true, false}) {
-        for (int ms : {0, 1, 10, 15, 60, 250, 490}) {
-          for (int held : {-1, 150, 299}) {
-            D d;
-            d.next_on_hide = next;
-            d.background_refused = refused;
-            d.activation_ms = ms;
-            d.modifiers_until_ms = held;
-            CHECK(RunPaste(d, "x", D::kNotepad, true) == PasteResult::kPasted);
-            CHECK(d.pasted_into == D::kNotepad);
-            CHECK(d.flashes == 0 && d.activated_by_hide == 0);
-            CHECK(d.hidden_at == 0);
-            D old;
-            old.next_on_hide = next;
-            old.background_refused = refused;
-            old.activation_ms = ms;
-            old.modifiers_until_ms = held;
-            const bool old_pasted =
-                OldOrderPaste(old, "x", D::kNotepad, true) == PasteResult::kPasted;
-            CHECK(old_pasted == !(next == D::kOther && refused));
-            cases++;
+        for (int ms : {0, 1, 10, 15, 60, 250, 450}) {
+          for (int focus : {0, 8, 40}) {
+            for (int held : {-1, 150, 299}) {
+              D d;
+              d.next_on_hide = next;
+              d.background_refused = refused;
+              d.activation_ms = ms;
+              d.notepad_focus_ms = focus;
+              d.modifiers_until_ms = held;
+              CHECK(RunPaste(d, "x", D::kNotepad, true) == PasteResult::kPasted);
+              CHECK(d.pasted_into == D::kNotepad && !d.keys_lost);
+              CHECK(d.flashes == 0 && d.activated_by_hide == 0);
+              CHECK(d.hidden_at == 0);
+              D old;
+              old.next_on_hide = next;
+              old.background_refused = refused;
+              old.activation_ms = ms;
+              old.notepad_focus_ms = focus;
+              old.modifiers_until_ms = held;
+              const bool old_pasted = OldOrderPaste(old, "x", D::kNotepad,
+                                                    true) == PasteResult::kPasted;
+              CHECK(old_pasted == !(next == D::kOther && refused));
+              cases++;
+            }
           }
         }
       }
     }
-    CHECK(cases == 3 * 2 * 7 * 3);
+    CHECK(cases == 3 * 2 * 7 * 3 * 3);
   }
   {
     // Ten picks in a row, with Windows' own choice changing between them as

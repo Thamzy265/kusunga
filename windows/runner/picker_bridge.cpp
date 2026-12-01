@@ -154,6 +154,18 @@ class WinPastePlatform : public kusunga::PastePlatform {
     return reinterpret_cast<uintptr_t>(::GetForegroundWindow());
   }
 
+  // The window is its thread's active window, and that thread has a window
+  // with the keyboard focus (W7).
+  bool HasKeyboardFocus(uintptr_t window) override {
+    HWND hwnd = reinterpret_cast<HWND>(window);
+    const DWORD thread = ::GetWindowThreadProcessId(hwnd, nullptr);
+    if (thread == 0) return false;
+    GUITHREADINFO info{};
+    info.cbSize = static_cast<DWORD>(sizeof(info));
+    if (!::GetGUIThreadInfo(thread, &info)) return false;
+    return info.hwndActive == hwnd && info.hwndFocus != nullptr;
+  }
+
   uint32_t OwnIntegrity() override { return IntegrityOf(::GetCurrentProcess()); }
 
   uint32_t TargetIntegrity(uintptr_t window) override {
