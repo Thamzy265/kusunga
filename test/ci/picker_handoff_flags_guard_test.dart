@@ -86,7 +86,10 @@ void main() {
     );
     // The history window returns as it was, nothing is activated, and Dart is
     // told.
-    expect(wd, contains('LeavePicker(manage_was_visible_, false);'));
+    expect(
+      wd,
+      contains('LeavePicker(RestoreShowFor(manage_was_visible_, false));'),
+    );
     expect(wd, contains('InvokeMethod("dismissed", nullptr)'));
     for (final call in [
       'SetForegroundWindow',
@@ -108,7 +111,7 @@ void main() {
   test('the picker is hidden for a paste without activating Kusunga', () {
     expect(
       _squash(_body(src, 'void PickerBridge::HidePickerForPaste(')),
-      contains('LeavePicker(false, false);'),
+      contains('LeavePicker(RestoreShowFor(false, false));'),
     );
   });
 

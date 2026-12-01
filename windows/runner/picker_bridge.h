@@ -65,14 +65,15 @@ class PickerBridge {
   void BeginOpen();
   void ShowPendingPicker();
   void EnterPicker();
-  void LeavePicker(bool show_manage, bool activate);
+  void LeavePicker(kusunga::RestoreShow show);
   void ClosePicker();
   void WindowDeactivated();
   void ShowToast();
   void HideToast();
 
   void SaveWindow();
-  void RestoreWindow(bool show_manage, bool activate);
+  kusunga::RestoreShow RestoreShowFor(bool show_manage, bool activate) const;
+  void RestoreWindow(kusunga::RestoreShow show);
   void ApplySmallShape(kusunga::Rect frame, bool no_activate);
   kusunga::Rect WorkAreaAtPointer(double* scale) const;
 

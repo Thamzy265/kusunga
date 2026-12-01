@@ -456,21 +456,28 @@ void PickerBridge::SaveWindow() {
   saved_ = true;
 }
 
+// How the history window comes back from the picker or the toast: what
+// DecideRestoreShow says for the state saved when they opened. The bridge's
+// only DecideRestoreShow, so Esc gives RunClose and the restore one answer
+// (reviewer L4).
+kusunga::RestoreShow PickerBridge::RestoreShowFor(bool show_manage,
+                                                  bool activate) const {
+  return kusunga::DecideRestoreShow(saved_visible_, saved_minimised_,
+                                    show_manage, activate, saved_maximised_);
+}
+
 // Puts the style and the position back (not with SetWindowPlacement, which
 // would show a hidden window and activate it), then shows or hides the window
-// as DecideRestoreShow says. kusunga::RunRestore gives the order: a window
-// that ends hidden or minimised is hidden first, and the style never changes
-// WS_VISIBLE behind Windows' back (W5, R2). Without WS_MINIMIZE / WS_MAXIMIZE:
-// the window is put at its normal rectangle, and those states come from the
-// show command.
-void PickerBridge::RestoreWindow(bool show_manage, bool activate) {
+// as [show] (RestoreShowFor) says. kusunga::RunRestore gives the order: a
+// window that ends hidden or minimised is hidden first, and the style never
+// changes WS_VISIBLE behind Windows' back (W5, R2). Without WS_MINIMIZE /
+// WS_MAXIMIZE: the window is put at its normal rectangle, and those states
+// come from the show command.
+void PickerBridge::RestoreWindow(kusunga::RestoreShow show) {
   if (!saved_) return;
   saved_ = false;
   WinRestorePlatform platform(window_, saved_ex_style_, saved_rect_);
-  kusunga::RunRestore(
-      platform, static_cast<uintptr_t>(saved_style_),
-      kusunga::DecideRestoreShow(saved_visible_, saved_minimised_, show_manage,
-                                 activate, saved_maximised_));
+  kusunga::RunRestore(platform, static_cast<uintptr_t>(saved_style_), show);
 }
 
 void PickerBridge::ApplySmallShape(kusunga::Rect frame, bool no_activate) {
@@ -513,20 +520,24 @@ void PickerBridge::EnterPicker() {
   ::SetForegroundWindow(window_);
 }
 
-void PickerBridge::LeavePicker(bool show_manage, bool activate) {
+void PickerBridge::LeavePicker(kusunga::RestoreShow show) {
   if (mode_ != Mode::kPicker) return;
   mode_ = Mode::kNormal;
-  RestoreWindow(show_manage, activate);
+  RestoreWindow(show);
 }
 
-void PickerBridge::HidePickerForPaste() { LeavePicker(false, false); }
+void PickerBridge::HidePickerForPaste() {
+  LeavePicker(RestoreShowFor(false, false));
+}
 
 // Esc: the history window comes back without being activated and the window
 // the user was in gets the focus back (Kusunga only if it was in front).
 // kusunga::RunClose gives the order (E1): when the picker goes off the screen,
 // that window is activated first, so Windows never hands the activation to a
-// window of its own choosing. closing_ makes WindowDeactivated leave the
-// picker to Esc when that activation sends it WA_INACTIVE.
+// window of its own choosing. How the history window comes back is decided
+// once, and RunClose and the restore both get that answer (reviewer L4).
+// closing_ makes WindowDeactivated leave the picker to Esc when that
+// activation sends it WA_INACTIVE.
 void PickerBridge::ClosePicker() {
   if (mode_ != Mode::kPicker) return;
   HWND previous = target_;
@@ -534,11 +545,11 @@ void PickerBridge::ClosePicker() {
       previous && ::IsWindow(previous) && !IsOurWindow(previous);
   const kusunga::ClosePlan plan =
       kusunga::PlanClose(manage_was_visible_, has_target);
+  const kusunga::RestoreShow show =
+      RestoreShowFor(plan.show_manage, plan.activate_kusunga);
   closing_ = true;
   kusunga::RunClose(
-      kusunga::DecideRestoreShow(saved_visible_, saved_minimised_,
-                                 plan.show_manage, plan.activate_kusunga,
-                                 saved_maximised_),
+      show,
       plan.reactivate_target ? reinterpret_cast<uintptr_t>(previous)
                              : uintptr_t{0},
       [](uintptr_t window) {
@@ -546,14 +557,14 @@ void PickerBridge::ClosePicker() {
         if (::IsIconic(hwnd)) ::ShowWindow(hwnd, SW_RESTORE);
         ::SetForegroundWindow(hwnd);
       },
-      [this, &plan] { LeavePicker(plan.show_manage, plan.activate_kusunga); });
+      [this, show] { LeavePicker(show); });
   closing_ = false;
   target_ = nullptr;
 }
 
 void PickerBridge::WindowDeactivated() {
   if (mode_ != Mode::kPicker || pasting_ || closing_) return;
-  LeavePicker(manage_was_visible_, false);
+  LeavePicker(RestoreShowFor(manage_was_visible_, false));
   target_ = nullptr;
   channel_->InvokeMethod("dismissed", nullptr);
 }
@@ -572,7 +583,7 @@ void PickerBridge::ShowToast() {
 void PickerBridge::HideToast() {
   if (mode_ != Mode::kToast) return;
   mode_ = Mode::kNormal;
-  RestoreWindow(false, false);
+  RestoreWindow(RestoreShowFor(false, false));
 }
 
 // kusunga::RunPaste activates the remembered window while the picker still

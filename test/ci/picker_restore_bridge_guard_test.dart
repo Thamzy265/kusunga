@@ -48,15 +48,24 @@ void main() {
     final body = _squash(_body(src, 'void PickerBridge::RestoreWindow('));
     expect(body, contains('if (!saved_) return;'));
     expect(body, contains('saved_ = false;'));
-    expect(body, contains('kusunga::RunRestore('));
-    expect(body, contains('static_cast<uintptr_t>(saved_style_)'));
     expect(
       body,
       contains(
-        'kusunga::DecideRestoreShow(saved_visible_, saved_minimised_, '
-        'show_manage, activate, saved_maximised_)',
+        'kusunga::RunRestore(platform, '
+        'static_cast<uintptr_t>(saved_style_), show);',
       ),
     );
+    // The show comes from RestoreShowFor, the bridge's one DecideRestoreShow
+    // with the saved state: Esc decides once and gives the same answer to
+    // RunClose and to the restore (reviewer L4).
+    expect(
+      _squash(_body(src, 'kusunga::RestoreShow PickerBridge::RestoreShowFor(')),
+      contains(
+        'return kusunga::DecideRestoreShow(saved_visible_, saved_minimised_, '
+        'show_manage, activate, saved_maximised_);',
+      ),
+    );
+    expect('DecideRestoreShow('.allMatches(src).length, 1);
     // No Win32 call of its own: any would run outside the hide-first order.
     for (final call in [
       'SetWindowLongPtr',
@@ -83,7 +92,7 @@ void main() {
       'LeavePicker',
       leave,
       'mode_ = Mode::kNormal;',
-      'RestoreWindow(show_manage, activate);',
+      'RestoreWindow(show);',
     );
     final hideToast = _squash(_body(src, 'void PickerBridge::HideToast('));
     expect(hideToast, contains('if (mode_ != Mode::kToast) return;'));
@@ -91,12 +100,12 @@ void main() {
       'HideToast',
       hideToast,
       'mode_ = Mode::kNormal;',
-      'RestoreWindow(false, false);',
+      'RestoreWindow(RestoreShowFor(false, false));',
     );
     // Pick and paste: the paste flow hides the picker through LeavePicker.
     expect(
       _squash(_body(src, 'void PickerBridge::HidePickerForPaste(')),
-      contains('LeavePicker(false, false);'),
+      contains('LeavePicker(RestoreShowFor(false, false));'),
     );
     expect(
       _squash(_body(src, 'void HidePicker() override')),
@@ -110,8 +119,9 @@ void main() {
     );
     expect(
       close,
-      contains('LeavePicker(plan.show_manage, plan.activate_kusunga);'),
+      contains('RestoreShowFor(plan.show_manage, plan.activate_kusunga);'),
     );
+    expect(close, contains('LeavePicker(show);'));
     // Click outside: the history window returns as it was, not activated, and
     // only when the picker was not pasting or closing (both activate the
     // window the user was in while the picker still shows, W7 and E1).
@@ -122,7 +132,10 @@ void main() {
       deactivated,
       contains('if (mode_ != Mode::kPicker || pasting_ || closing_) return;'),
     );
-    expect(deactivated, contains('LeavePicker(manage_was_visible_, false);'));
+    expect(
+      deactivated,
+      contains('LeavePicker(RestoreShowFor(manage_was_visible_, false));'),
+    );
     // The window message and the channel calls reach them.
     expect(
       _squash(src),
@@ -276,15 +289,19 @@ void main() {
       'closing_ = false;',
     );
     expect('kusunga::RunClose('.allMatches(src).length, 1);
-    // RunClose is told how the history window comes back: the same decision
-    // RestoreWindow makes with the plan's values.
+    // RunClose is told how the history window comes back, and the restore
+    // gets that same answer: Esc decides once, with the plan's values
+    // (reviewer L4).
     expect(
       close,
       contains(
-        'kusunga::DecideRestoreShow(saved_visible_, saved_minimised_, '
-        'plan.show_manage, plan.activate_kusunga, saved_maximised_)',
+        'const kusunga::RestoreShow show = '
+        'RestoreShowFor(plan.show_manage, plan.activate_kusunga);',
       ),
     );
+    expect('RestoreShowFor('.allMatches(close).length, 1);
+    expect(close, matches(RegExp(r'kusunga::RunClose\( ?show,')));
+    expect(close, contains('[this, show] { LeavePicker(show); }'));
     expect(
       close,
       contains(
