@@ -2192,6 +2192,29 @@ int main() {
               "pasteTraceResult 0", "pasteTraceEnd 200"}));
   }
   {
+    // Reviewer C4: a pick that pasted writes 16 to 18 trace lines: 16, one
+    // more when the clipboard was busy for a moment, and one more when
+    // SendInput took both key-downs but not all of Ctrl+V.
+    struct Size {
+      int busy_until;  // another app has the clipboard open until then
+      int inserted;    // key events SendInput takes, of 4
+      size_t lines;
+    };
+    for (const Size& c : {Size{-1, 4, 16}, Size{200, 4, 17}, Size{-1, 2, 17},
+                          Size{200, 3, 18}}) {
+      D d;
+      if (c.busy_until >= 0) {
+        d.other_holds_from = 0;
+        d.other_holds_until = c.busy_until;
+      }
+      d.insert_limits = {c.inserted};
+      std::vector<TraceEntry> trace;
+      CHECK(RunPaste(d, "x", D::kNotepad, true, &trace) ==
+            PasteResult::kPasted);
+      CHECK(trace.size() == c.lines);
+    }
+  }
+  {
     // Failed picks, each with the step that says why.
     std::vector<TraceEntry> trace;
     // A focus that never holds still: seen at 20 ms, gone 12 times, none at
@@ -2366,6 +2389,10 @@ int main() {
                     RunPaste(traced, "x", D::kNotepad, true, &trace);
                 CHECK(WellFormed(trace, r));
                 CHECK(!trace.empty() && trace.back().value == traced.now);
+                // Reviewer C4: the size the docs give.
+                if (r == PasteResult::kPasted) {
+                  CHECK(trace.size() >= 16 && trace.size() <= 18);
+                }
                 D plain;
                 set(plain);
                 CHECK(RunPaste(plain, "x", D::kNotepad, true) == r);

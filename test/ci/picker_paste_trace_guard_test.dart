@@ -105,6 +105,27 @@ void main() {
     }
   });
 
+  test('every place that gives the size of a pick that pasted gives the one '
+      'picker_policy_test.cpp pins: 16 to 18 trace lines (reviewer C4)', () {
+    final figure = RegExp(r'(?:about )?\d+(?: to \d+)? (?:log |trace )?lines');
+    final wrong = <String>[];
+    for (final (path, anchor) in [
+      ('lib/picker/picker_controller.dart', "Writes Windows' paste trace"),
+      ('docs/PLAN.md', 'Windows paste trace in release builds'),
+      ('docs/design/history-picker.md', 'A pick that pasted writes'),
+      ('docs/design/history-picker.md', 'paste trace in release builds'),
+    ]) {
+      final text = readSource(path).replaceAll(RegExp(r'\s+'), ' ');
+      final at = text.indexOf(anchor);
+      expect(at, greaterThanOrEqualTo(0), reason: 'no "$anchor" in $path');
+      final given = figure
+          .firstMatch(text.substring(at, (at + 240).clamp(0, text.length)))
+          ?.group(0);
+      if (given != '16 to 18 trace lines') wrong.add('$path: $given');
+    }
+    expect(wrong, isEmpty);
+  });
+
   test('the flow traces numbers about itself, never the text or a window', () {
     final flow = _body(_code(_policy), 'inline PasteResult RunPaste(');
     final steps = [

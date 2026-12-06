@@ -69,8 +69,9 @@ class PickerController extends ChangeNotifier {
   final bool isMac;
   final Duration toastDuration;
 
-  /// Writes Windows' paste trace (W7) to the log: about 16 lines a paste, so
-  /// debug builds only for now (the PM's CI build is one).
+  /// Writes Windows' paste trace (W7) to the log: 16 to 18 trace lines for a
+  /// pick that pasted, so debug builds only for now (the PM's CI build is
+  /// one; release builds don't send it).
   final bool logPasteTrace;
 
   /// The search index. It lives as long as the controller, not the picker, so
