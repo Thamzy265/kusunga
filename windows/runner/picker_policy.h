@@ -476,15 +476,91 @@ inline const char* PasteResultName(PasteResult r) {
 }
 
 constexpr int kFocusTimeoutMs = 500;
+constexpr int kFocusSettleMs = 100;
 constexpr int kModifierTimeoutMs = 300;
 constexpr int kPollMs = 10;
+
+// The milliseconds from [from] to [to], two NowMs() readings. NowMs() counts
+// in 31 bits (GetTickCount64's low bits, picker_bridge.cpp) and wraps to 0
+// every 24.8 days: the difference stays right across the wrap. A plain
+// subtraction went hugely negative there, and a wait whose condition stayed
+// false never ended.
+inline int Elapsed(int from, int to) {
+  return static_cast<int>(
+      (static_cast<uint32_t>(to) - static_cast<uint32_t>(from)) & 0x7FFFFFFFu);
+}
 
 template <typename Condition>
 bool WaitUntil(PastePlatform& p, int limit_ms, Condition condition) {
   const int start = p.NowMs();
   for (;;) {
     if (condition()) return true;
-    if (p.NowMs() - start >= limit_ms) return false;
+    if (Elapsed(start, p.NowMs()) >= limit_ms) return false;
+    p.Sleep(kPollMs);
+  }
+}
+
+// What one look at the target's keyboard focus found.
+enum class FocusState {
+  kReady,         // in front and active, with a focus window
+  kNotInFront,    // GetForegroundWindow names another window, or none
+  kNoThreadInfo,  // GetGUIThreadInfo failed
+  kOtherActive,   // the foreground thread's active window is another one
+  kNoFocus,       // no focus window
+};
+
+// One look: the target is in front (GetForegroundWindow) and is the active
+// window of the foreground thread, which has a focus window (reviewer M1).
+// [focus] gets that window when the state is kReady, 0 otherwise.
+inline FocusState LookAtFocus(PastePlatform& p, uintptr_t target,
+                              uintptr_t* focus) {
+  *focus = 0;
+  if (p.Foreground() != target) return FocusState::kNotInFront;
+  uintptr_t active = 0;
+  uintptr_t window = 0;
+  if (!p.ForegroundFocus(&active, &window)) return FocusState::kNoThreadInfo;
+  if (active != target) return FocusState::kOtherActive;
+  if (window == 0) return FocusState::kNoFocus;
+  *focus = window;
+  return FocusState::kReady;
+}
+
+// How the focus wait went.
+struct FocusWatch {
+  bool seen = false;    // a look found the target ready at least once
+  uintptr_t focus = 0;  // the focus window that held still
+};
+
+// Waits for the target to be ready (LookAtFocus) within kFocusTimeoutMs, and
+// then for the same focus window to hold for kFocusSettleMs, at every look
+// (W7, third round). A look that finds no focus, or another focus window,
+// starts the hold again. False if the target was not ready in time, or did
+// not hold still by kFocusTimeoutMs + kFocusSettleMs.
+inline bool WaitForSteadyFocus(PastePlatform& p, uintptr_t target,
+                               FocusWatch* watch) {
+  const int start = p.NowMs();
+  uintptr_t held = 0;
+  int held_since = 0;
+  for (;;) {
+    uintptr_t focus = 0;
+    const FocusState state = LookAtFocus(p, target, &focus);
+    const int now = p.NowMs();
+    if (state == FocusState::kReady) {
+      watch->seen = true;
+      if (focus != held) {
+        held = focus;
+        held_since = now;
+      }
+      if (Elapsed(held_since, now) >= kFocusSettleMs) {
+        watch->focus = held;
+        return true;
+      }
+    } else {
+      held = 0;
+    }
+    const int limit =
+        watch->seen ? kFocusTimeoutMs + kFocusSettleMs : kFocusTimeoutMs;
+    if (Elapsed(start, now) >= limit) return false;
     p.Sleep(kPollMs);
   }
 }
@@ -494,11 +570,13 @@ bool WaitUntil(PastePlatform& p, int limit_ms, Condition condition) {
 // with no keys to send there is no focus to wait for (reviewer L2). An
 // administrator window (or one whose level is unknown) gets no keys whatever
 // its focus, so that is decided next, before any wait (reviewer L3).
-// Otherwise confirm the window is in front with its keyboard focus back (up
-// to 500 ms), and only then send Ctrl+V, not before the picker's modifier
-// keys are released (up to 300 ms, otherwise copy only). Front and focus are
-// checked again right before sending. Never sends into our own window or into
-// any window that is not in front.
+// Otherwise wait for the window to be in front with a keyboard focus window
+// (seen within 500 ms) and for that focus window to hold still for 100 ms (600
+// ms in all at most), and only then send Ctrl+V, not before the picker's
+// modifier keys are released (up to 300 ms more, otherwise copy only). Right
+// before sending the window must still be in front with the same focus
+// window. Never sends into our own window or into any window that is not in
+// front.
 //
 // Why the window is activated before the picker hides (W7): hiding the active
 // window makes Windows activate another window of its own choosing (SW_HIDE),
@@ -515,6 +593,16 @@ bool WaitUntil(PastePlatform& p, int limit_ms, Condition condition) {
 // soon as it is active, before its own thread may have put its keyboard focus
 // back. A Ctrl+V sent then reaches no focus window and is lost, while the
 // flow would say "pasted" and show no toast.
+//
+// Why the focus must hold still (W7, third round): an app whose focus belongs
+// to a window inside it (Windows 11 Notepad's XAML island, a UWP app's
+// CoreWindow) gets it back in two steps. Its frame takes the focus as it
+// activates (DefWindowProc on WM_ACTIVATE), and the app moves it inside a
+// moment later; a focus can also go and come back before it stays.
+// GetGUIThreadInfo names a focus window all along, but keys that reach the
+// frame, or arrive in a gap, are no paste: one look that saw a focus window
+// was not enough, the flow said "pasted" and no toast showed. The same focus
+// window for 100 ms is taken as the app having settled.
 inline PasteResult RunPaste(PastePlatform& p, const std::string& text,
                             uintptr_t target, bool post) {
   const bool written = p.WriteClipboard(text);
@@ -534,21 +622,19 @@ inline PasteResult RunPaste(PastePlatform& p, const std::string& text,
       break;
   }
 
-  const auto ready = [&] {
-    if (p.Foreground() != target) return false;
-    uintptr_t active = 0;
-    uintptr_t focus = 0;
-    return p.ForegroundFocus(&active, &focus) && active == target &&
-           focus != 0;
-  };
-  if (!WaitUntil(p, kFocusTimeoutMs, ready)) return PasteResult::kFocusTimeout;
+  FocusWatch watch;
+  if (!WaitForSteadyFocus(p, target, &watch)) return PasteResult::kFocusTimeout;
 
   // A modifier still down after 300 ms: the app would see Ctrl+Shift+V, so no
   // keys are sent. The text stays on the clipboard (lead decision).
   if (!WaitUntil(p, kModifierTimeoutMs, [&] { return !p.ModifiersDown(); })) {
     return PasteResult::kCopyOnly;
   }
-  if (!ready()) return PasteResult::kFocusTimeout;
+  uintptr_t focus = 0;
+  if (LookAtFocus(p, target, &focus) != FocusState::kReady ||
+      focus != watch.focus) {
+    return PasteResult::kFocusTimeout;
+  }
   const std::vector<KeyEvent> keys = PasteKeys(0, 0);
   uint32_t error = 0;
   p.SendKeys(keys.data(), static_cast<int>(keys.size()), &error);

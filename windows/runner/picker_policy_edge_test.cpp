@@ -34,6 +34,12 @@ class Fake : public PastePlatform {
   int calls = 0;
   int gone_at = -1;             // the window is destroyed at this time
   int modifiers_until_ms = -1;
+  // NowMs is GetTickCount64's low 31 bits in picker_bridge.cpp, which wrap to
+  // 0 every 24.8 days. The clock starts this far along.
+  uint32_t clock_offset = 0;
+  // A wait that never ended: after 100 s the window comes to the front and
+  // the keys come up, so the test ends and says so.
+  bool hung = false;
   uint32_t own = kMediumRid;
   uint32_t target = kMediumRid;
   std::string written;
@@ -81,8 +87,20 @@ class Fake : public PastePlatform {
     log.push_back("send@" + std::to_string(now));
     return count;
   }
-  void Sleep(int ms) override { now += ms; }
-  int NowMs() override { return now; }
+  void Sleep(int ms) override {
+    now += ms;
+    if (now > 100000 && !hung) {
+      hung = true;
+      target_front_at = now;
+      steal_after_calls = -1;
+      gone_at = -1;
+      modifiers_until_ms = -1;
+    }
+  }
+  int NowMs() override {
+    return static_cast<int>((static_cast<uint32_t>(now) + clock_offset) &
+                            0x7FFFFFFFu);
+  }
   bool Sent() const {
     for (const auto& l : log)
       if (l.rfind("send", 0) == 0) return true;
@@ -97,42 +115,48 @@ class Fake : public PastePlatform {
 
 int main() {
   // ---- focus confirmation at the limit: 499, 500, 501 ms ----
+  // In front with its focus by 500 ms, then the same focus for kFocusSettleMs
+  // (W7, third round): sent once it has held, counted from the first poll
+  // (every 10 ms) that saw it.
   for (int d : {0, 1, 499, 500}) {
     Fake p;
     p.target_front_at = d;
     CHECK(RunPaste(p, "x", 200, true) == PasteResult::kPasted);
-    CHECK(p.Sent());
+    CHECK(p.SentAt() == (d + kPollMs - 1) / kPollMs * kPollMs + kFocusSettleMs);
   }
   for (int d : {501, 502, 510, 1000}) {
     Fake p;
     p.target_front_at = d;
     CHECK(RunPaste(p, "x", 200, true) == PasteResult::kFocusTimeout);
     CHECK(!p.Sent());
+    CHECK(p.now == kFocusTimeoutMs);
     CHECK(p.written == "x");  // still on the clipboard
   }
 
-  // ---- focus stolen at every step after the confirmation ----
-  // Foreground() is asked: once per poll until confirmed, then once more right
-  // before sending. A thief that arrives at any of those moments stops the
-  // keystroke.
-  for (int after = 2; after < 8; after++) {
+  // ---- focus stolen at every look before the send ----
+  // Foreground() is asked once per poll: 3 times until the window is in front
+  // (0, 10 and 20 ms), 10 more while its focus holds still (to 120 ms), then
+  // once right before sending. A thief that arrives at any of those 14 looks
+  // stops the keystroke; one that comes after the last look is too late to
+  // matter.
+  for (int after = 0; after < 16; after++) {
     Fake p;
-    p.target_front_at = 20;  // confirmed on the 4th call (0, 10, 20 -> 3rd)
+    p.target_front_at = 20;
     p.steal_after_calls = after;
-    PasteResult r = RunPaste(p, "x", 200, true);
-    if (p.Sent()) {
-      // Allowed only if the thief arrived after the last check.
-      CHECK(r == PasteResult::kPasted);
+    const PasteResult r = RunPaste(p, "x", 200, true);
+    if (after >= 14) {
+      CHECK(r == PasteResult::kPasted && p.SentAt() == 20 + kFocusSettleMs);
     } else {
       CHECK(r == PasteResult::kFocusTimeout);
+      CHECK(!p.Sent());
     }
   }
-  {  // stolen between the confirmation and the send, modifiers still held
+  {  // stolen after the focus held still, while the modifiers are held
     Fake p;
-    p.modifiers_until_ms = 100;
-    p.steal_after_calls = 3;  // 3 polls to confirm, thief on the next ask
+    p.modifiers_until_ms = 200;
+    p.steal_after_calls = 13;  // the 14th look is the one before sending
     CHECK(RunPaste(p, "x", 200, true) == PasteResult::kFocusTimeout);
-    CHECK(!p.Sent());
+    CHECK(!p.Sent() && p.now == 200);
   }
 
   // ---- the target quits at each point ----
@@ -148,22 +172,54 @@ int main() {
     CHECK(RunPaste(p, "x", 200, true) == PasteResult::kFocusTimeout);
     CHECK(!p.Sent());
   }
-  {  // while the modifier keys are being waited for
+  {  // while the modifier keys are being waited for (the focus held still
+     // from 20 to 120 ms)
     Fake p;
     p.modifiers_until_ms = 200;
-    p.gone_at = 100;
+    p.gone_at = 150;
     CHECK(RunPaste(p, "x", 200, true) != PasteResult::kPasted);
     CHECK(!p.Sent());
   }
 
   // ---- modifier wait boundaries ----
+  // The 300 ms start once the focus has held still: in front at 0 ms, still
+  // at kFocusSettleMs.
   for (int until : {0, 1, 299, 300}) {
     Fake p;
     p.target_front_at = 0;
-    p.modifiers_until_ms = until;
+    p.modifiers_until_ms = kFocusSettleMs + until;
     CHECK(RunPaste(p, "x", 200, true) == PasteResult::kPasted);
-    CHECK(p.SentAt() >= until);
-    CHECK(p.SentAt() <= 300 + 10);
+    CHECK(p.SentAt() >= kFocusSettleMs + until);
+    CHECK(p.SentAt() <= kFocusSettleMs + 300 + 10);
+  }
+  {  // 1 ms too late: copy only, at the end of the 300 ms
+    Fake p;
+    p.target_front_at = 0;
+    p.modifiers_until_ms = kFocusSettleMs + 301;
+    CHECK(RunPaste(p, "x", 200, true) == PasteResult::kCopyOnly);
+    CHECK(!p.Sent() && p.now == kFocusSettleMs + kModifierTimeoutMs);
+  }
+
+  // ---- the millisecond clock wraps during a wait ----
+  // Each wait measures across the wrap and ends on time. A wait that took
+  // NowMs() - start as it came would see a huge negative time after the wrap
+  // and never end while its condition stayed false.
+  {
+    Fake never;  // the window never comes: the clock wraps 51 ms in
+    never.clock_offset = 0x7FFFFFFFu - 50;
+    never.target_front_at = -1;
+    CHECK(RunPaste(never, "x", 200, true) == PasteResult::kFocusTimeout);
+    CHECK(!never.hung && never.now == kFocusTimeoutMs);
+    Fake comes;  // in front at 20 ms; the clock wraps while it holds still
+    comes.clock_offset = 0x7FFFFFFFu - 50;
+    CHECK(RunPaste(comes, "x", 200, true) == PasteResult::kPasted);
+    CHECK(!comes.hung && comes.SentAt() == 20 + kFocusSettleMs);
+    Fake held;  // Ctrl held for ever; the clock wraps during the 300 ms
+    held.clock_offset = 0x7FFFFFFFu - 200;
+    held.modifiers_until_ms = INT32_MAX;
+    CHECK(RunPaste(held, "x", 200, true) == PasteResult::kCopyOnly);
+    CHECK(!held.hung && !held.Sent());
+    CHECK(held.now == 20 + kFocusSettleMs + kModifierTimeoutMs);
   }
 
   // ---- administrator checks never send, whatever the timing ----

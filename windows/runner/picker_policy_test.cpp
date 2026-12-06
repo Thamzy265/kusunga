@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "picker_policy.h"
@@ -188,6 +189,16 @@ class FakeRestoreWindow : public RestorePlatform {
 //     a window of another thread that shares its queue (a UWP app's
 //     CoreWindow inside the ApplicationFrameWindow that ApplicationFrameHost
 //     creates).
+//  7. An app whose keyboard focus belongs to a window inside it (a XAML
+//     island's input site, as in Windows 11 Notepad; a UWP app's
+//     CoreWindow) can get it back in two steps: when the window activates,
+//     DefWindowProc puts the focus on the window itself (WM_ACTIVATE,
+//     Microsoft Learn, "Keyboard Input Overview"), and the app moves it
+//     inside a little later, in its own time. GetGUIThreadInfo shows a focus
+//     window all along, but keys that reach the frame are not a paste: they
+//     are lost. A focus can also go and come back a few times before it
+//     stays. The app reads the keys a moment after they are sent, and they go
+//     to the window that has the focus then (rule 4).
 // When the user picks or presses Esc, the picker is the foreground window:
 // the key or click went to it.
 class FakeDesktop : public PastePlatform {
@@ -235,6 +246,14 @@ class FakeDesktop : public PastePlatform {
   int notepad_focus_ms = 0;
   // Notepad's focus goes away at this time (absolute ms; -1: never).
   int notepad_focus_lost_at = -1;
+  // Rule 7: for a XAML island or a UWP frame, the focus is on the frame for
+  // this long after it is back, then moves inside (0: inside at once).
+  int frame_focus_ms = 0;
+  // Rule 7: times (absolute ms, from inclusive, to exclusive) when Notepad's
+  // focus is gone for a moment.
+  std::vector<std::pair<int, int>> focus_gaps;
+  // Rule 7: the app reads the keys this long after they are sent.
+  int key_read_ms = 0;
   int activation_ms = 15;       // rule 3
   int modifiers_until_ms = -1;  // Ctrl still held until then (Ctrl+number)
   bool write_ok = true;
@@ -250,6 +269,7 @@ class FakeDesktop : public PastePlatform {
   uintptr_t activated_by_hide = 0;  // what Windows chose when the picker hid
   uintptr_t pasted_into = 0;        // the window that got Ctrl+V
   bool keys_lost = false;           // Ctrl+V reached no focus window (rule 4)
+  bool keys_on_frame = false;       // ... or only the frame (rule 7)
   bool history_on_screen = false;   // Esc put the history window back on screen
   std::string written;
 
@@ -260,7 +280,9 @@ class FakeDesktop : public PastePlatform {
     hidden_at = -1;
     pasted_into = 0;
     keys_lost = false;
+    keys_on_frame = false;
     activated_by_hide = 0;
+    reading_ = false;
     queue_ = kPicker;
     front_ = kPicker;
     focus_at_ = now;
@@ -371,15 +393,24 @@ class FakeDesktop : public PastePlatform {
   int SendKeys(const KeyEvent*, int count, uint32_t*) override {
     Settle();
     log.push_back("send");
-    if (front_ != 0 && Focused()) {
-      pasted_into = front_;
-    } else {
-      keys_lost = true;  // rule 4
-    }
+    sent_queue_ = queue_;
+    read_at_ = now + key_read_ms;
+    reading_ = true;
+    if (key_read_ms == 0) Read();
     return count;
   }
-  void Sleep(int ms) override { now += ms; }
+  // Time goes by; keys on their way are read when their moment comes.
+  void Sleep(int ms) override {
+    const int end = now + ms;
+    if (reading_ && read_at_ <= end) {
+      if (read_at_ > now) now = read_at_;
+      Read();
+    }
+    now = end;
+  }
   int NowMs() override { return now; }
+  // Tests only: lets keys still on their way arrive.
+  void Finish() { Sleep(1000); }
 
   bool Did(const char* what) const {
     for (const auto& l : log)
@@ -396,6 +427,25 @@ class FakeDesktop : public PastePlatform {
 
  private:
   uintptr_t activated_ = 0;    // the window Activate was last called for
+  bool reading_ = false;       // keys sent, not yet read by the app
+  int read_at_ = 0;
+  uintptr_t sent_queue_ = 0;   // the foreground queue when they were sent
+
+  // The app reads the keys (rules 4 and 7).
+  void Read() {
+    reading_ = false;
+    Settle();
+    if (sent_queue_ == 0 || front_ != sent_queue_ || !Focused()) {
+      keys_lost = true;  // rule 4
+      return;
+    }
+    if (HasInnerFocus() && FocusWindow() == front_) {
+      keys_lost = true;  // rule 7: the frame does not paste
+      keys_on_frame = true;
+      return;
+    }
+    pasted_into = front_;
+  }
   uintptr_t queue_ = kPicker;  // whose input queue is the foreground queue
   uintptr_t front_ = kPicker;  // what GetForegroundWindow returns
   int focus_at_ = 0;           // when the window in front has its focus back
@@ -439,7 +489,17 @@ class FakeDesktop : public PastePlatform {
         now >= notepad_focus_lost_at) {
       return false;
     }
+    if (front_ == kNotepad) {
+      for (const auto& gap : focus_gaps) {
+        if (now >= gap.first && now < gap.second) return false;  // rule 7
+      }
+    }
     return focus_at_ >= 0 && now >= focus_at_;
+  }
+  // Rule 7: Notepad's focus belongs to a window inside it.
+  bool HasInnerFocus() const {
+    return front_ == kNotepad && (notepad_kind == Kind::kXamlIsland ||
+                                  notepad_kind == Kind::kUwpFrame);
   }
   // Rule 6: the input queue a thread reads, named by the window whose keys
   // go to it; 0 for none. ApplicationFrameHost's thread shares the queue of
@@ -458,11 +518,11 @@ class FakeDesktop : public PastePlatform {
         return 0;  // a console's client: no input queue
     }
   }
-  // Rule 6: the window with the keyboard focus in the window in front.
+  // Rule 6: the window with the keyboard focus in the window in front; rule
+  // 7: for a while the frame itself.
   uintptr_t FocusWindow() const {
-    if (front_ == kNotepad && (notepad_kind == Kind::kXamlIsland ||
-                               notepad_kind == Kind::kUwpFrame)) {
-      return kNotepadInner;
+    if (HasInnerFocus()) {
+      return now < focus_at_ + frame_focus_ms ? kNotepad : kNotepadInner;
     }
     return front_;
   }
@@ -502,6 +562,42 @@ PasteResult OldOrderPaste(PastePlatform& p, const std::string& text,
     return PasteResult::kCopyOnly;
   }
   if (p.Foreground() != target) return PasteResult::kFocusTimeout;
+  SendCtrlVUnchecked(p);
+  return PasteResult::kPasted;
+}
+
+// RunPaste as it was at 6f3ddae (W7 to reviewer L5): Ctrl+V went out at the
+// first look that showed the window in front with a focus window, whichever
+// window that was. Kept to show that FakeDesktop sees W7 a third time.
+PasteResult OneLookPaste(PastePlatform& p, const std::string& text,
+                         uintptr_t target, bool post) {
+  const bool written = p.WriteClipboard(text);
+  const bool has_target = written && target != 0 && p.IsUsableTarget(target);
+  if (has_target) p.Activate(target);
+  p.HidePicker();
+  if (!written) return PasteResult::kFailed;
+  if (!has_target) return PasteResult::kTargetGone;
+  if (!post) return PasteResult::kCopyOnly;
+  switch (DecideSend(p.OwnIntegrity(), p.TargetIntegrity(target))) {
+    case SendDecision::kElevated:
+      return PasteResult::kTargetElevated;
+    case SendDecision::kUnknown:
+      return PasteResult::kCopyOnly;
+    case SendDecision::kSend:
+      break;
+  }
+  const auto ready = [&] {
+    if (p.Foreground() != target) return false;
+    uintptr_t active = 0;
+    uintptr_t focus = 0;
+    return p.ForegroundFocus(&active, &focus) && active == target &&
+           focus != 0;
+  };
+  if (!WaitUntil(p, kFocusTimeoutMs, ready)) return PasteResult::kFocusTimeout;
+  if (!WaitUntil(p, kModifierTimeoutMs, [&] { return !p.ModifiersDown(); })) {
+    return PasteResult::kCopyOnly;
+  }
+  if (!ready()) return PasteResult::kFocusTimeout;
   SendCtrlVUnchecked(p);
   return PasteResult::kPasted;
 }
@@ -838,11 +934,12 @@ int main() {
     CHECK(p.Sent());
     CHECK(p.written == "hello");
   }
-  {  // posts only after the target is in front
+  {  // posts only after the target is in front, and its focus has held
+     // still for kFocusSettleMs (W7, third round)
     FakePlatform p;
     p.front_after_ms = 120;
     CHECK(RunPaste(p, "x", 200, true) == PasteResult::kPasted);
-    CHECK(p.SentAt() >= 120);
+    CHECK(p.SentAt() == 120 + kFocusSettleMs);
   }
   {  // focus never comes back: give up at 500 ms, never send
     FakePlatform p;
@@ -916,22 +1013,24 @@ int main() {
     CHECK(p.SentAt() >= 150);
   }
   {  // held for ever: wait 300 ms, then copy only (lead decision: no keys
-     // are sent while a modifier is still down)
+     // are sent while a modifier is still down). The 300 ms start once the
+     // focus has held still: seen at 20 ms, still at 120 ms.
     FakePlatform p;
     p.modifiers_until_ms = INT32_MAX;
     CHECK(RunPaste(p, "x", 200, true) == PasteResult::kCopyOnly);
     CHECK(!p.Sent());
-    CHECK(p.now >= 300 && p.now <= 20 + 300 + 30);
+    CHECK(p.now == 20 + kFocusSettleMs + kModifierTimeoutMs);
   }
   {  // released at the last moment: still pasted
     FakePlatform p;
-    p.modifiers_until_ms = 20 + 290;
+    p.modifiers_until_ms = 20 + kFocusSettleMs + 290;
     CHECK(RunPaste(p, "x", 200, true) == PasteResult::kPasted);
+    CHECK(p.SentAt() == 20 + kFocusSettleMs + 290);
   }
-  {  // focus stolen while waiting: never send
+  {  // focus stolen while waiting for Ctrl+Shift: never send
     FakePlatform p;
     p.modifiers_until_ms = 200;
-    p.steal_at_ms = 100;
+    p.steal_at_ms = 150;  // the focus held still from 20 to 120 ms
     CHECK(RunPaste(p, "x", 200, true) == PasteResult::kFocusTimeout);
     CHECK(!p.Sent());
   }
@@ -1068,12 +1167,13 @@ int main() {
     CHECK(RunPaste(d, "x", D::kNotepad, true) == PasteResult::kFocusTimeout);
     CHECK(!d.Did("send") && !d.keys_lost);
     CHECK(d.now >= 500 && d.now <= 510);
-    // The focus goes away while Ctrl is still held: the check right before
-    // sending sees it, and nothing is sent.
+    // The focus goes away while Ctrl is still held (after it held still from
+    // 20 to 120 ms): the check right before sending sees it, and nothing is
+    // sent.
     D late;
     late.next_on_hide = D::kNotepad;
     late.modifiers_until_ms = 200;
-    late.notepad_focus_lost_at = 100;
+    late.notepad_focus_lost_at = 150;
     CHECK(RunPaste(late, "x", D::kNotepad, true) == PasteResult::kFocusTimeout);
     CHECK(!late.Did("send") && !late.keys_lost);
   }
@@ -1358,6 +1458,162 @@ int main() {
       }
     }
     CHECK(cases == 4 * 3 * 3 * 3);
+  }
+
+  // ---- W7, third round: Ctrl+V waits for the focus to hold still ----
+  {
+    // The pretend desktop keeps rule 7. A XAML island (Windows 11 Notepad):
+    // the focus comes back to the frame first and moves inside 30 ms later.
+    // GetGUIThreadInfo shows a focus window all along; keys that reach the
+    // frame are lost.
+    D d;
+    d.notepad_kind = D::Kind::kXamlIsland;
+    d.frame_focus_ms = 30;
+    d.Activate(D::kNotepad);
+    d.HidePicker();
+    d.Sleep(d.activation_ms);
+    uintptr_t active = 0;
+    uintptr_t focus = 0;
+    CHECK(d.ForegroundFocus(&active, &focus));
+    CHECK(active == D::kNotepad && focus == D::kNotepad);
+    d.SendCtrlV();
+    CHECK(d.keys_lost && d.keys_on_frame && d.pasted_into == 0);
+    d.Sleep(30);
+    CHECK(d.ForegroundFocus(&active, &focus));
+    CHECK(active == D::kNotepad && focus == D::kNotepadInner);
+    d.SendCtrlV();
+    CHECK(d.pasted_into == D::kNotepad);
+    // The app reads the keys a moment after they are sent, and they go to
+    // the focus it has then: here, none (a gap from 25 to 35 ms).
+    D e;
+    e.focus_gaps = {{25, 35}};
+    e.key_read_ms = 7;
+    e.Activate(D::kNotepad);
+    e.HidePicker();
+    e.Sleep(20);
+    CHECK(e.HasKeyboardFocus(D::kNotepad));
+    e.SendCtrlV();
+    CHECK(!e.keys_lost && e.pasted_into == 0);  // not read yet
+    e.Finish();
+    CHECK(e.keys_lost && e.pasted_into == 0);
+  }
+  {
+    // The model sees W7 a third time. The PM's Windows 11 Notepad got
+    // nothing, there was no "Copied" toast, and Ctrl+V by hand worked: the
+    // flow up to 6f3ddae sent at the first look that showed a focus window,
+    // and the window it showed was the frame.
+    D old;
+    old.notepad_kind = D::Kind::kXamlIsland;
+    old.frame_focus_ms = 30;
+    CHECK(OneLookPaste(old, "x", D::kNotepad, true) == PasteResult::kPasted);
+    CHECK(old.keys_lost && old.keys_on_frame && old.pasted_into == 0);
+    // The fix sends once the same focus window has held for 100 ms: seen on
+    // the frame at 20 ms, inside at 50 ms (it moved at 45), still at 150 ms.
+    D d;
+    d.notepad_kind = D::Kind::kXamlIsland;
+    d.frame_focus_ms = 30;
+    CHECK(RunPaste(d, "x", D::kNotepad, true) == PasteResult::kPasted);
+    CHECK(d.pasted_into == D::kNotepad && !d.keys_lost);
+    CHECK(d.now == 50 + kFocusSettleMs);
+    // Ctrl+V by hand, a moment later, works in both.
+    old.Sleep(200);
+    old.SendCtrlV();
+    CHECK(old.pasted_into == D::kNotepad);
+  }
+  {
+    // A focus that goes and comes back a few times before it stays. The old
+    // flow sent at the first look; the app read the keys 9 ms later, in a
+    // gap, and they were lost with no toast. The fix waits for 100 ms with
+    // no change: the last gap ends at 92 ms, so the keys go at 200 ms.
+    const std::vector<std::pair<int, int>> gaps = {
+        {28, 32}, {58, 62}, {88, 92}};
+    D old;
+    old.focus_gaps = gaps;
+    old.key_read_ms = 9;
+    CHECK(OneLookPaste(old, "x", D::kNotepad, true) == PasteResult::kPasted);
+    old.Finish();
+    CHECK(old.keys_lost && old.pasted_into == 0);
+    D d;
+    d.focus_gaps = gaps;
+    d.key_read_ms = 9;
+    CHECK(RunPaste(d, "x", D::kNotepad, true) == PasteResult::kPasted);
+    CHECK(d.now == 100 + kFocusSettleMs);
+    d.Finish();
+    CHECK(d.pasted_into == D::kNotepad && !d.keys_lost);
+  }
+  {
+    // The wait is bounded. A focus that never holds still for 100 ms: no
+    // keys, the "Copied" toast, and the wait ends at 600 ms (500 to see the
+    // focus, 100 for it to hold).
+    D restless;
+    for (int t = 50; t < 5000; t += 50) {
+      restless.focus_gaps.push_back({t - 2, t + 3});
+    }
+    CHECK(RunPaste(restless, "x", D::kNotepad, true) ==
+          PasteResult::kFocusTimeout);
+    CHECK(!restless.Did("send") && !restless.keys_lost);
+    CHECK(restless.now == kFocusTimeoutMs + kFocusSettleMs);
+    // Seen, then gone for good: the same.
+    D gone;
+    gone.notepad_focus_lost_at = 60;
+    CHECK(RunPaste(gone, "x", D::kNotepad, true) == PasteResult::kFocusTimeout);
+    CHECK(!gone.Did("send") && gone.now == kFocusTimeoutMs + kFocusSettleMs);
+    // Seen just in time (at 500 ms) and still: pasted at 600 ms.
+    D late;
+    late.activation_ms = 495;
+    CHECK(RunPaste(late, "x", D::kNotepad, true) == PasteResult::kPasted);
+    CHECK(late.pasted_into == D::kNotepad && late.now == 600);
+    // Not seen by 500 ms: the wait ends then, as before.
+    D never;
+    never.activation_ms = 505;
+    CHECK(RunPaste(never, "x", D::kNotepad, true) ==
+          PasteResult::kFocusTimeout);
+    CHECK(!never.Did("send") && never.now == kFocusTimeoutMs);
+    // The focus moves after it held still, while Ctrl is still down: the
+    // check right before sending sees another window, and nothing is sent.
+    D moved;
+    moved.notepad_kind = D::Kind::kXamlIsland;
+    moved.frame_focus_ms = 150;  // inside at 165 ms, after the hold
+    moved.modifiers_until_ms = 200;
+    CHECK(RunPaste(moved, "x", D::kNotepad, true) ==
+          PasteResult::kFocusTimeout);
+    CHECK(!moved.Did("send") && !moved.keys_lost);
+  }
+  {
+    // Every kind of window, however long its focus stays on the frame: the
+    // fix pastes into the window that ends up with the focus and never sends
+    // to a frame. The flow up to 6f3ddae lost the keys whenever the focus of
+    // a XAML island or a UWP app came back to the frame first.
+    int cases = 0;
+    for (D::Kind kind : {D::Kind::kPlain, D::Kind::kXamlIsland,
+                         D::Kind::kUwpFrame, D::Kind::kConsole}) {
+      const bool inner =
+          kind == D::Kind::kXamlIsland || kind == D::Kind::kUwpFrame;
+      for (int frame : {0, 10, 30, 90}) {
+        for (int ms : {0, 15, 250}) {
+          for (int focus : {0, 8, 40}) {
+            D d;
+            d.notepad_kind = kind;
+            d.frame_focus_ms = frame;
+            d.activation_ms = ms;
+            d.notepad_focus_ms = focus;
+            CHECK(RunPaste(d, "x", D::kNotepad, true) == PasteResult::kPasted);
+            CHECK(d.pasted_into == D::kNotepad && !d.keys_lost);
+            CHECK(d.now <= kFocusTimeoutMs + kFocusSettleMs);
+            D old;
+            old.notepad_kind = kind;
+            old.frame_focus_ms = frame;
+            old.activation_ms = ms;
+            old.notepad_focus_ms = focus;
+            CHECK(OneLookPaste(old, "x", D::kNotepad, true) ==
+                  PasteResult::kPasted);
+            CHECK(old.keys_lost == (inner && frame >= 10));
+            cases++;
+          }
+        }
+      }
+    }
+    CHECK(cases == 4 * 4 * 3 * 3);
   }
 
   // ---- E1: Esc gives the focus back to the window that was in front ----

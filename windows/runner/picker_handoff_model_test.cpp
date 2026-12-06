@@ -229,7 +229,8 @@ int main() {
   // ---- 1. A clean desktop (a and b hold): the outcome is exactly what the
   // timing says, to the millisecond ----
   // Notepad is active at act_ms, has its focus at act_ms + focus_ms. The wait
-  // polls at 0, 10 ... 500 ms.
+  // polls at 0, 10 ... 500 ms to see it, then every 10 ms until the same
+  // focus has held for kFocusSettleMs (W7, third round).
   {
     int cases = 0;
     for (int act : {0, 1, 15, 250, 499, 500, 501}) {
@@ -248,17 +249,19 @@ int main() {
             PasteResult want = PasteResult::kFocusTimeout;
             if (focus_in_time) {
               const int ready_at = PollAtOrAfter(act + focus, 0);
-              // The first poll at which the focus is there. Lost focus before
-              // that: it is never seen as there.
-              const bool lost_first = lost >= 0 && lost <= ready_at;
+              // The first poll at which the focus is there; it has held
+              // still at steady_at. Focus lost by then: it never holds, and
+              // it does not come back.
+              const int steady_at = ready_at + kFocusSettleMs;
+              const bool lost_first = lost >= 0 && lost <= steady_at;
               if (!lost_first) {
-                // The modifier wait polls every 10 ms from ready_at, up to
+                // The modifier wait polls every 10 ms from steady_at, up to
                 // 300 ms after it.
-                const int mods_end = PollAtOrAfter(mods, ready_at);
-                if (mods > ready_at + 300) {
+                const int mods_end = PollAtOrAfter(mods, steady_at);
+                if (mods > steady_at + 300) {
                   want = PasteResult::kCopyOnly;
                 } else {
-                  const int send_at = mods < 0 ? ready_at : mods_end;
+                  const int send_at = mods < 0 ? steady_at : mods_end;
                   want = (lost >= 0 && lost <= send_at)
                              ? PasteResult::kFocusTimeout
                              : PasteResult::kPasted;
@@ -318,9 +321,10 @@ int main() {
                           r == PasteResult::kFocusTimeout ||
                           r == PasteResult::kCopyOnly);
                     // The picker is always gone, at once, and the wait is
-                    // bounded: 500 ms to the focus, 300 ms to the modifiers.
+                    // bounded: 500 ms to see the focus, 100 more for it to
+                    // hold still (no modifiers are held here).
                     CHECK(d.hidden_at == 0);
-                    CHECK(d.now <= 500 + 10);
+                    CHECK(d.now <= kFocusTimeoutMs + kFocusSettleMs);
                     if (r == PasteResult::kPasted) pasted++;
                     if (r == PasteResult::kFocusTimeout) timed_out++;
                   }
@@ -417,9 +421,17 @@ int main() {
             PasteResult::kFocusTimeout);
       CHECK(!slow.Did("send") && !slow.keys_lost);
     }
-    // Destroyed after the keys went out: the flow already said "pasted".
+    // Destroyed while its focus is holding still (seen at 20 ms): it never
+    // holds, nothing is sent.
+    D settling;
+    settling.gone_at = 21;
+    CHECK(RunPaste(settling, "x", D::kNotepad, true) ==
+          PasteResult::kFocusTimeout);
+    CHECK(!settling.Did("send") && !settling.keys_lost);
+    // Destroyed after the keys went out (at 120 ms): the flow already said
+    // "pasted".
     D late;
-    late.gone_at = 21;
+    late.gone_at = 121;
     CHECK(RunPaste(late, "x", D::kNotepad, true) == PasteResult::kPasted);
     // Focus lost between the confirmation and the keys (Ctrl still held):
     // checked again, nothing sent.
@@ -430,8 +442,8 @@ int main() {
     CHECK(!lost.Did("send") && !lost.keys_lost);
     // Lost one poll after the keys went out: pasted.
     D after;
-    after.mods_until = 100;
-    after.focus_lost_at = 101;
+    after.mods_until = 200;
+    after.focus_lost_at = 201;
     CHECK(RunPaste(after, "x", D::kNotepad, true) == PasteResult::kPasted);
   }
 
@@ -442,15 +454,16 @@ int main() {
     d.mods_until = 100000;
     CHECK(RunPaste(d, "x", D::kNotepad, true) == PasteResult::kCopyOnly);
     CHECK(!d.Did("send") && d.hidden_at == 0 && d.now <= 500 + 300 + 20);
-    // Released at 299 ms after the focus: pasted, not as Ctrl+Shift+V.
+    // Released 299 ms after the focus held still (seen at 20 ms, still at
+    // 120 ms): pasted, not as Ctrl+Shift+V.
     D e;
-    e.mods_until = 299;
+    e.mods_until = 20 + kFocusSettleMs + 299;
     CHECK(RunPaste(e, "x", D::kNotepad, true) == PasteResult::kPasted);
     // The modifier wait starts after the focus wait, not with the flow: a
     // slow focus does not eat the modifier time.
     D f;
     f.act_ms = 450;
-    f.mods_until = 450 + 300;
+    f.mods_until = 450 + kFocusSettleMs + 300;
     CHECK(RunPaste(f, "x", D::kNotepad, true) == PasteResult::kPasted);
   }
 
