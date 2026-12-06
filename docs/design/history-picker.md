@@ -85,7 +85,7 @@ Windows (C++):
 
 Shortcut conflicts: `RegisterEventHotKey` / `RegisterHotKey` fail if the combination is taken; Kusunga shows "That shortcut is used by another app. Choose another." and keeps the previous one.
 
-Keys held down: before posting Cmd+V, wait until the user has released the picker's modifier keys (up to 300 ms) so the target app does not see Cmd+Shift+V. On Windows the 300 ms start once the focus has held still, and a key still down after them means copy only + toast. Kusunga never leaves a key of its own down on Windows: when `SendInput` takes only part of Ctrl+V, the key-ups for the keys it took down are sent at once, the last one pressed first.
+Keys held down: before posting Cmd+V, wait until the user has released the picker's modifier keys (up to 300 ms) so the target app does not see Cmd+Shift+V. On Windows the 300 ms start once the focus has held still, and a key still down after them means copy only + toast. When `SendInput` takes only part of Ctrl+V on Windows, the key-ups for the keys it took down are sent at once, the last one pressed first. If Windows refuses those too (its input blocked, for example by another program), the key stays down until the user next presses it. This is rare: Windows takes a call's keys all or none unless input is blocked between them. A retry would help only while the block is brief; a Later line covers it.
 
 ## Failure plan
 
@@ -95,7 +95,7 @@ No network. Failure paths:
 - Target app quit while the picker was open: copy only + toast.
 - Focus not returned within 500 ms: copy only + toast; never post keys into Kusunga itself or an unknown app. On Windows also when the focus window does not hold still for 100 ms by 600 ms, or is another one at the last look before sending.
 - Windows: another window keeps the clipboard open for 200 ms, so the app could not paste: copy only + toast.
-- Windows: `SendInput` takes fewer than Ctrl down and V down (it reports the input blocked): copy only + toast, and the owed key-ups are sent. UIPI is not seen this way (Windows drops those keys and reports nothing), which is why the integrity check comes first.
+- Windows: `SendInput` takes fewer than Ctrl down and V down (it reports the input blocked): copy only + toast, and the owed key-ups are sent (if Windows refuses them too, see "Keys held down"). UIPI is not seen this way (Windows drops those keys and reports nothing), which is why the integrity check comes first.
 - PostEvent permission missing (Mac) or target is admin (Windows): copy only + toast.
 - History still opening (keychain prompt) when the shortcut fires: picker opens with "Opening your history…" and the in-memory items; no wait on the keychain.
 - Memory-only mode (M1.2): picker works from memory.
@@ -152,3 +152,4 @@ Not legal advice. Items marked "PM decides" need the PM's decision before the de
 - The Windows paste trace in release builds (a setting, or always on) — debug builds only for now, about 17 log lines a paste — trigger: ≥ 1 report from a release build of a Windows pick that does not paste, or the first Windows beta build — noted 2026-12-06 by developer (W7)
 - The typed-shortcut paste on Windows sends Ctrl+V the way the picker now does (scan codes, `SendInput`'s answer read, owed key-ups sent) — it still sends virtual keys only and does not read the answer — trigger: ≥ 1 report of a Windows typed shortcut that deletes the shortcut but pastes nothing, or the next change to `typed_shortcut_bridge.cpp`'s `SendPaste` — noted 2026-12-06 by developer (W7)
 - Scan codes from the target's keyboard layout (`MapVirtualKeyExW` with the target thread's `GetKeyboardLayout`), not Kusunga's — the two differ only when the user gives apps different layouts — trigger: ≥ 1 report of a wrong or missing paste on Windows with more than one keyboard layout — noted 2026-12-06 by developer (W7)
+- Retry, or carry over to the next pick, key-ups Windows refused after it took only part of Ctrl+V — today one release call is made, so a refused one leaves Ctrl down until the user presses it; a short retry helps only while the block is brief — trigger: ≥ 1 Windows trace with `pasteTraceSent 1` or `pasteTraceSent 3`, or ≥ 1 report of Ctrl stuck after a pick — noted 2026-12-06 by developer (W7, tester design gap)

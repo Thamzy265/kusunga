@@ -840,6 +840,9 @@ inline PasteResult RunPaste(PastePlatform& p, const std::string& text,
   AddStep(trace, TraceStep::kSent, inserted);
   if (inserted < count) {
     AddStep(trace, TraceStep::kSendError, static_cast<int>(error));
+    // One release call. If Windows refuses it too (its input blocked), the
+    // key stays down until the user next presses it; a retry would help only
+    // while the block is brief (a Later line in docs/PLAN.md).
     const std::vector<KeyEvent> owed = KeysToRelease(keys, inserted);
     if (!owed.empty()) {
       uint32_t release_error = 0;
