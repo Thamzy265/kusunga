@@ -138,12 +138,13 @@ enum LogCode {
   // pasteTraceFocusOnFrame: 1 the focus that held is the window itself, 0 a
   // window inside it. pasteTraceModifiers: ms waited for the keys, -1 still
   // held. pasteTraceWatcher: ms Kusunga's watcher took to read the pick, -1
-  // nothing to read. pasteTraceClipboard: ms waited for a free clipboard, -1
-  // still open. pasteTraceClipboardError: Windows' error from OpenClipboard.
-  // pasteTraceFocusState: the last look (0 ready, 1 not in front, 2 no thread
-  // info, 3 another window active, 4 no focus window, 5 another focus
-  // window), or 6: a focus window, but none held still in time, or 7: a
-  // modifier key down again right before sending (copy only).
+  // unread (no change, Kusunga's own change such as a snippet, capture paused,
+  // or the clipboard locked). pasteTraceClipboard: ms waited for a free
+  // clipboard, -1 still open. pasteTraceClipboardError: Windows' error from
+  // OpenClipboard. pasteTraceFocusState: the last look (0 ready, 1 not in
+  // front, 2 no thread info, 3 another window active, 4 no focus window, 5
+  // another focus window), or 6: a focus window, but none held still in time,
+  // or 7: a modifier key down again right before sending (copy only).
   // pasteTraceSent: key events Windows took, of 4.
   // pasteTraceSendError: Windows' error when it took fewer. pasteTraceResult:
   // 0 pasted, 2 focus timeout, 3 target gone, 4 administrator window, 5 copy

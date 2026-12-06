@@ -67,14 +67,19 @@ class ClipboardBridge {
   // The picker's paste flow, before it sends Ctrl+V: reads the clipboard
   // change now, exactly as WM_CLIPBOARDUPDATE would have it read once the
   // flow returns (that message then finds it read). So the watcher never
-  // holds the clipboard open while the app pastes (W7). False if there is
-  // nothing to read: not listening, or no new change.
+  // holds the clipboard open while the app pastes (W7). True if it opened the
+  // clipboard to read the change. False if it opened nothing: not listening,
+  // no new change, Kusunga's own change (a snippet), capture paused, or
+  // another app kept the clipboard locked through every try (reviewer C1).
   bool ReadChangeNow();
 
  private:
   void Start(std::unique_ptr<flutter::EventSink<flutter::EncodableValue>> sink);
   void Stop();
-  void OnClipboardUpdate();
+  // Reads a new clipboard change for Dart. True if it opened the clipboard
+  // to read it, whatever it found there; false if it opened nothing (the
+  // paste trace's watcher time is then -1, reviewer C1).
+  bool OnClipboardUpdate();
   void Emit(flutter::EncodableMap event);
   void FlushDartBlocking();
 

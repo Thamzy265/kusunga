@@ -149,12 +149,38 @@ void main() {
         'if (!listening_) return false;',
         'const uint32_t sequence = ::GetClipboardSequenceNumber();',
         'if (!kusunga::IsNewCopy(last_sequence_, sequence)) return false;',
-        'OnClipboardUpdate();',
-        'return true;',
+        'return OnClipboardUpdate();',
       ],
     );
-    expect(_squash(_code(_clipboardHeader)), contains('bool ReadChangeNow();'));
+    final clipboardHeader = _squash(_code(_clipboardHeader));
+    expect(clipboardHeader, contains('bool ReadChangeNow();'));
+    expect(clipboardHeader, contains('bool OnClipboardUpdate();'));
     // WM_CLIPBOARDUPDATE still reads through the same function.
     expect('OnClipboardUpdate();'.allMatches(clipboard).length, 2);
+  });
+
+  test('the watcher says it read only when it opened the clipboard, so the '
+      'trace says -1 for a change it skipped unread (reviewer C1)', () {
+    final clipboard = _squash(_code(_clipboard));
+    final update = _body(clipboard, 'bool ClipboardBridge::OnClipboardUpdate(');
+    final open = update.indexOf('OpenClipboardGuard guard;');
+    expect(open, greaterThan(0), reason: 'no OpenClipboardGuard');
+    final before = update.substring(0, open);
+    final after = update.substring(open);
+    // Nothing opened: no new change, Kusunga's own change (a snippet),
+    // paused, or the clipboard stayed locked.
+    _expectInOrder('OnClipboardUpdate, before the clipboard is open', before, [
+      'if (!kusunga::IsNewCopy(last_sequence_, sequence)) return false;',
+      'if (own_ && own_->Consume(sequence)) return false;',
+      'if (step == kusunga::OpenStep::kPaused) return false;',
+      'if (step == kusunga::OpenStep::kLocked) {',
+      'Emit(std::move(e));',
+      'return false;',
+    ]);
+    expect(before, isNot(contains('return true;')));
+    // Once it is open, every way out says it read, whatever it found.
+    expect(after, isNot(contains('return false;')));
+    expect(after.trimRight(), endsWith('return true; }'));
+    expect(RegExp(r'return;').hasMatch(update), isFalse);
   });
 }

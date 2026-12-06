@@ -441,7 +441,7 @@ enum class TraceStep {
   kSteady,          // the same focus window had held for kFocusSettleMs
   kFocusOnFrame,    // 1 the focus that held is the target itself, 0 inside it
   kModifiers,       // ms waited for the modifiers; -1 still down at the end
-  kWatcher,         // ms Kusunga's watcher took to read the pick; -1 nothing
+  kWatcher,         // ms Kusunga's watcher took to read the pick; -1 unread
   kClipboard,       // ms waited for a free clipboard; -1 still open at the end
   kClipboardError,  // Windows' error when OpenClipboard last failed
   kFocusState,      // the last look at the focus (FocusState)
@@ -537,8 +537,10 @@ class PastePlatform {
   // Ctrl, Shift, Alt or Win is held down right now.
   virtual bool ModifiersDown() = 0;
   // Kusunga's own clipboard watcher reads the change the flow made now, as
-  // WM_CLIPBOARDUPDATE would have it do once the flow returns. True if there
-  // was a change for it to read.
+  // WM_CLIPBOARDUPDATE would have it do once the flow returns. True if it
+  // opened the clipboard to read it; false if it opened nothing: no change,
+  // Kusunga's own change (a snippet), capture paused, or the clipboard locked
+  // (reviewer C1).
   virtual bool ReadClipboardChange() = 0;
   // No window has the clipboard open: OpenClipboard succeeds (it is closed
   // again at once). [error] gets the Windows error when it fails.
