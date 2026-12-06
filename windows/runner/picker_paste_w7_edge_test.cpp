@@ -58,6 +58,11 @@ class Fake : public PastePlatform {
     return Look{kTarget, kTarget, kTarget};
   };
   int mods_until = -1;                       // held while now < this
+  // A key (Alt, Shift) is down from the (n+1)th look at the modifiers on: up
+  // for the wait's polls, down at the last look before the keys (R2).
+  int mods_down_after_calls = -1;
+  int mods_down_from_ms = -1;  // or from this time on
+  int mods_calls = 0;
   std::function<bool(int)> clipboard_busy;   // busy at this time
   std::function<int(int, int)> answer;       // (call index, count) -> inserted
   bool watcher_has_change = true;
@@ -121,6 +126,10 @@ class Fake : public PastePlatform {
   uint32_t TargetIntegrity(uintptr_t) override { return target; }
   bool ModifiersDown() override {
     log.push_back("mods");
+    mods_calls++;
+    if (mods_down_after_calls >= 0 && mods_calls > mods_down_after_calls)
+      return true;
+    if (mods_down_from_ms >= 0 && now >= mods_down_from_ms) return true;
     return mods_until >= 0 && now < mods_until;
   }
   bool ReadClipboardChange() override {
@@ -397,6 +406,120 @@ int main() {
     late.mods_until = 250;
     CHECK(RunPaste(late, "x", kTarget, true) == PasteResult::kPasted);
     CHECK(late.sends.size() == 1 && late.sends[0].at == 250);
+  }
+
+  // ---- R2: a modifier pressed after the modifier wait, before the keys ----
+  // Alt or Shift down at the last look: the app would read Ctrl+Alt+V or
+  // Ctrl+Shift+V, so no keys; copy only, FocusState 7, Result 5.
+  {
+    Fake p;
+    p.mods_down_after_calls = 1;  // up for the wait's one poll, down after
+    std::vector<TraceEntry> tr;
+    CHECK(RunPaste(p, "x", kTarget, true, &tr) == PasteResult::kCopyOnly);
+    CHECK(!p.Sent() && p.down.empty() && p.reads == 1);
+    CHECK(Flat(tr)[TraceStep::kFocusState] ==
+          static_cast<int>(FocusState::kModifierDown));
+    CHECK(static_cast<int>(FocusState::kModifierDown) == 7);
+    CHECK(Flat(tr)[TraceStep::kResult] ==
+          static_cast<int>(PasteResult::kCopyOnly));
+    CHECK(Flat(tr)[TraceStep::kResult] == 5 && TraceWellFormed(tr));
+    CHECK(Flat(tr).count(TraceStep::kSent) == 0);
+    Fake q;  // never down at the last look: pasted
+    q.mods_down_after_calls = 2;
+    CHECK(RunPaste(q, "x", kTarget, true) == PasteResult::kPasted);
+  }
+  // Pressed at time m while the clipboard is waited for (busy to 250 ms): the
+  // last look is at 250 ms, so a key down at or before it stops the keys.
+  for (int m : {101, 150, 249, 250, 251, 252}) {
+    Fake p;
+    p.clipboard_busy = [](int t) { return t < 100 + 150; };
+    p.mods_down_from_ms = m;
+    std::vector<TraceEntry> tr;
+    const PasteResult r = RunPaste(p, "x", kTarget, true, &tr);
+    // The wait's own poll is at 100 ms: a key already down then is the
+    // modifier wait (Ctrl-held step), not R2.
+    CHECK(r == (m > 250 ? PasteResult::kPasted : PasteResult::kCopyOnly));
+    CHECK(m > 250 ? p.Sent() : !p.Sent());
+    CHECK(p.down.empty());
+    if (m <= 250) {
+      CHECK(Flat(tr)[TraceStep::kFocusState] ==
+            static_cast<int>(FocusState::kModifierDown));
+    }
+    CHECK(TraceWellFormed(tr));
+  }
+  // The earlier Ctrl-held step still pastes once Ctrl is released, however
+  // late (up to 300 ms), and the keys go out only after the last look.
+  for (int until : {0, 1, 150, 299, 300}) {
+    Fake p;
+    p.mods_until = kFocusSettleMs + until;
+    CHECK(RunPaste(p, "x", kTarget, true) == PasteResult::kPasted);
+    CHECK(p.sends.size() == 1 && p.sends[0].at == kFocusSettleMs + Ceil10(until));
+  }
+  {  // Ctrl released, then Shift comes back before the keys: copy only
+    Fake p;
+    p.mods_until = 150;
+    p.mods_down_after_calls = 6;  // polls at 100..150 are calls 1..6
+    CHECK(RunPaste(p, "x", kTarget, true) == PasteResult::kCopyOnly);
+    CHECK(!p.Sent());
+  }
+  // A moved focus is named before a modifier at the same look (the focus is
+  // checked first): FocusTimeout, state 5.
+  {
+    Fake p;
+    p.clipboard_busy = [](int t) { return t < 200; };
+    p.mods_down_from_ms = 150;
+    p.desk = [](int t) {
+      return Look{kTarget, kTarget, t < 150 ? kChild : kChild2};
+    };
+    std::vector<TraceEntry> tr;
+    CHECK(RunPaste(p, "x", kTarget, true, &tr) == PasteResult::kFocusTimeout);
+    CHECK(Flat(tr)[TraceStep::kFocusState] ==
+          static_cast<int>(FocusState::kMoved));
+    CHECK(!p.Sent());
+  }
+  // The modifier check comes after the clipboard wait and the read, before
+  // any key; Win/Alt/Shift all count (the platform answers for all of them).
+  {
+    Fake p;
+    p.mods_down_after_calls = 1;
+    RunPaste(p, "x", kTarget, true);
+    int last_free = -1, last_mods = -1;
+    for (int i = 0; i < static_cast<int>(p.log.size()); i++) {
+      if (p.log[i] == "free") last_free = i;
+      if (p.log[i] == "mods") last_mods = i;
+    }
+    CHECK(last_mods > last_free && last_free > p.read_index);
+  }
+
+  // ---- C2: a focus window at the last look, but none ever held ----
+  {
+    Fake p;  // flickers, never held: state 6, not "ready"
+    p.desk = [](int t) {
+      return Look{kTarget, kTarget, (t / 50) % 2 ? kTarget : kChild};
+    };
+    std::vector<TraceEntry> tr;
+    CHECK(RunPaste(p, "x", kTarget, true, &tr) == PasteResult::kFocusTimeout);
+    CHECK(Flat(tr)[TraceStep::kFocusState] == 6);
+    Fake q;  // seen, then no focus at the end: the last look's own state
+    q.desk = [](int t) {
+      return Look{kTarget, kTarget, (t / 50) % 2 ? 0 : kChild};
+    };
+    std::vector<TraceEntry> tq;
+    CHECK(RunPaste(q, "x", kTarget, true, &tq) == PasteResult::kFocusTimeout);
+    CHECK(Flat(tq)[TraceStep::kFocusState] ==
+          static_cast<int>(FocusState::kNoFocus) ||
+          Flat(tq)[TraceStep::kFocusState] == 6);
+  }
+
+  // ---- C1: the watcher opened nothing: -1, and the paste goes on ----
+  // (snippet, paused and locked all answer false from the platform)
+  for (int takes : {0, 40}) {
+    Fake p;
+    p.watcher_has_change = false;
+    p.watcher_takes_ms = takes;
+    std::vector<TraceEntry> tr;
+    CHECK(RunPaste(p, "x", kTarget, true, &tr) == PasteResult::kPasted);
+    CHECK(Flat(tr)[TraceStep::kWatcher] == -1 && p.reads == 1);
   }
 
   // ---- the foreground thread's info fails, or another window is active ----
@@ -759,7 +882,7 @@ int main() {
   // between) but the cost is a Ctrl stuck until the user taps it.
   {
     Fake p;
-    p.answer = [](int index, int count) { return index == 0 ? 1 : 0; };
+    p.answer = [](int index, int /*count*/) { return index == 0 ? 1 : 0; };
     RunPaste(p, "x", kTarget, true);
     CHECK(p.down.empty());
   }
