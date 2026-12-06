@@ -636,12 +636,18 @@ std::string PickerBridge::RunPasteFlow(const std::string& text, bool post,
       platform, text, reinterpret_cast<uintptr_t>(target_), post, &trace);
   target_ = nullptr;
   pasting_ = false;
+  // Dart logs the trace in debug builds only (kDebugMode), so only they send
+  // it (reviewer C4). Release and profile builds define NDEBUG: CMake's
+  // release flags have /DNDEBUG, and windows/CMakeLists.txt gives profile
+  // builds the release flags.
+#ifndef NDEBUG
   SendPasteTrace(trace);
+#endif
   return kusunga::PasteResultName(result);
 }
 
 // The paste trace for Dart's log (W7): each step's log code and its number,
-// nothing else. Dart writes it in debug builds.
+// nothing else. Sent in debug builds only (see RunPasteFlow).
 void PickerBridge::SendPasteTrace(
     const std::vector<kusunga::TraceEntry>& trace) {
   EncodableList steps;

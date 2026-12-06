@@ -21,10 +21,10 @@ import 'shortcut.dart';
 ///    answers a number (bit 1 post allowed, 2 accessibility trusted, 4 listen
 ///    allowed) for the log; `paste` may also answer `pastedForced` (debug).
 /// Native to Dart: `shortcutPressed` (native shows the picker
-/// when Dart has answered) and `dismissed`; Windows also sends `pasteTrace`
-/// `[[name, number], ...]` after each paste (W7), each name a `pasteTrace...`
-/// log code and each number an int32. A trace that is anything else is
-/// dropped whole.
+/// when Dart has answered) and `dismissed`; Windows debug builds also send
+/// `pasteTrace` `[[name, number], ...]` after each paste (W7), each name a
+/// `pasteTrace...` log code and each number an int32. A trace that is
+/// anything else is dropped whole.
 class ChannelPickerPort implements PickerPort {
   ChannelPickerPort({MethodChannel? channel})
     : _channel = channel ?? const MethodChannel('com.wnasoni.kusunga/picker') {

@@ -58,10 +58,13 @@ void main() {
             'text, reinterpret_cast<uintptr_t>(target_), post, &trace);',
         'target_ = nullptr;',
         'pasting_ = false;',
-        'SendPasteTrace(trace);',
+        // Dart logs the trace in debug builds only, so release and profile
+        // builds (NDEBUG) don't send it (reviewer C4).
+        '#ifndef NDEBUG SendPasteTrace(trace); #endif',
         'return kusunga::PasteResultName(result);',
       ],
     );
+    expect('SendPasteTrace(trace);'.allMatches(picker).length, 1);
     final send = _body(picker, 'void PickerBridge::SendPasteTrace(');
     _expectInOrder('SendPasteTrace', send, [
       'EncodableList steps;',
@@ -83,6 +86,23 @@ void main() {
         'void SendPasteTrace(const std::vector<kusunga::TraceEntry>& trace);',
       ),
     );
+  });
+
+  test('only debug builds leave NDEBUG undefined: profile builds take the '
+      "release flags (CMake's /DNDEBUG), and nothing undefines it "
+      '(reviewer C4)', () {
+    final cmake = _code('windows/CMakeLists.txt');
+    expect(
+      cmake,
+      contains('set(CMAKE_CXX_FLAGS_PROFILE "\${CMAKE_CXX_FLAGS_RELEASE}")'),
+    );
+    expect(cmake, isNot(contains('set(CMAKE_CXX_FLAGS_RELEASE')));
+    for (final path in [
+      'windows/CMakeLists.txt',
+      'windows/runner/CMakeLists.txt',
+    ]) {
+      expect(_code(path), isNot(contains('NDEBUG')), reason: path);
+    }
   });
 
   test('the flow traces numbers about itself, never the text or a window', () {
