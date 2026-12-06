@@ -305,12 +305,12 @@ void ClipboardBridge::Emit(EncodableMap event) {
   if (sink_) sink_->Success(EncodableValue(std::move(event)));
 }
 
-void ClipboardBridge::OnClipboardUpdate() {
+bool ClipboardBridge::OnClipboardUpdate() {
   const uint32_t sequence = ::GetClipboardSequenceNumber();
-  if (!kusunga::IsNewCopy(last_sequence_, sequence)) return;
+  if (!kusunga::IsNewCopy(last_sequence_, sequence)) return false;
   last_sequence_ = sequence;
   // Kusunga's own change (a snippet): not read, not reported.
-  if (own_ && own_->Consume(sequence)) return;
+  if (own_ && own_->Consume(sequence)) return false;
 
   // While paused, nothing is opened (R6). Otherwise another app may hold
   // the clipboard open: retry, then skip this copy.
@@ -318,12 +318,13 @@ void ClipboardBridge::OnClipboardUpdate() {
       gate_, WallClockMs(),
       [this] { return ::OpenClipboard(window_) != FALSE; },
       [](int ms) { ::Sleep(static_cast<DWORD>(ms)); });
-  if (step == kusunga::OpenStep::kPaused) return;  // Dart logged the pause
+  // Paused: Dart logged the pause.
+  if (step == kusunga::OpenStep::kPaused) return false;
   if (step == kusunga::OpenStep::kLocked) {
     auto e = Event("error");
     e[EncodableValue("code")] = EncodableValue("locked");
     Emit(std::move(e));
-    return;
+    return false;
   }
   OpenClipboardGuard guard;
 
@@ -351,36 +352,36 @@ void ClipboardBridge::OnClipboardUpdate() {
   switch (decision.outcome) {
     case kusunga::CaptureOutcome::kSecret:
       Emit(Event("concealed"));
-      return;
+      return true;
     case kusunga::CaptureOutcome::kPaused:
       // Nothing is sent; Dart logged the pause itself.
-      return;
+      return true;
     case kusunga::CaptureOutcome::kIgnoredApp:
       Emit(Event("ignoredApp"));
-      return;
+      return true;
     case kusunga::CaptureOutcome::kRead:
       break;
   }
   // Unknown source: captured as today (fail open), counted in Dart's log.
   if (decision.source_unknown) Emit(Event("sourceUnknown"));
 
-  if (!::IsClipboardFormatAvailable(CF_UNICODETEXT)) return;
+  if (!::IsClipboardFormatAvailable(CF_UNICODETEXT)) return true;
   HANDLE handle = ::GetClipboardData(CF_UNICODETEXT);
-  if (!handle) return;
+  if (!handle) return true;
 
   // Size first: a 500 MB copy is never read into memory.
   switch (kusunga::CheckSize(::GlobalSize(handle))) {
     case kusunga::SizeCheck::kEmpty:
-      return;
+      return true;
     case kusunga::SizeCheck::kTooLarge:
       Emit(Event("tooLarge"));
-      return;
+      return true;
     case kusunga::SizeCheck::kOk:
       break;
   }
 
   const wchar_t* data = static_cast<const wchar_t*>(::GlobalLock(handle));
-  if (!data) return;
+  if (!data) return true;
   // GlobalSize can be a few bytes more than the text: measure the real text.
   const size_t max_units = ::GlobalSize(handle) / sizeof(wchar_t);
   size_t length = 0;
@@ -397,7 +398,7 @@ void ClipboardBridge::OnClipboardUpdate() {
 
   if (too_large) {
     Emit(Event("tooLarge"));
-    return;
+    return true;
   }
   auto e = Event("text");
   e[EncodableValue("text")] = EncodableValue(text);
@@ -407,6 +408,7 @@ void ClipboardBridge::OnClipboardUpdate() {
     e[EncodableValue("own")] = EncodableValue(true);
   }
   Emit(std::move(e));
+  return true;
 }
 
 // Asks Dart to flush and close the database, and waits (at most 3 seconds)
@@ -433,6 +435,13 @@ void ClipboardBridge::FlushDartBlocking() {
     }
     if (!*done) ::MsgWaitForMultipleObjects(0, nullptr, FALSE, 20, QS_ALLINPUT);
   }
+}
+
+bool ClipboardBridge::ReadChangeNow() {
+  if (!listening_) return false;
+  const uint32_t sequence = ::GetClipboardSequenceNumber();
+  if (!kusunga::IsNewCopy(last_sequence_, sequence)) return false;
+  return OnClipboardUpdate();
 }
 
 std::optional<LRESULT> ClipboardBridge::HandleMessage(UINT message,

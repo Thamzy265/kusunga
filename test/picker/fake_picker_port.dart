@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:kusunga/log/app_log.dart';
 import 'package:kusunga/picker/picker_port.dart';
 import 'package:kusunga/picker/shortcut.dart';
 
@@ -29,6 +30,9 @@ class FakePickerPort implements PickerPort {
 
   void press() => controller.add(const ShortcutPressed());
   void dismiss() => controller.add(const PickerDismissed());
+
+  /// Windows' paste trace after a paste (W7).
+  void trace(List<(LogCode, int)> steps) => controller.add(PasteTraced(steps));
 
   @override
   Future<ShortcutRegistration> registerShortcut(PickerShortcut shortcut) async {
