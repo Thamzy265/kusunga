@@ -40,6 +40,11 @@ class Fake : public PastePlatform {
   // A wait that never ended: after 100 s the window comes to the front and
   // the keys come up, so the test ends and says so.
   bool hung = false;
+  // SendInput answers [answer] events in, whatever it was given (otherwise
+  // all of them).
+  bool fixed_answer = false;
+  int answer = 0;
+  int send_calls = 0;
   uint32_t own = kMediumRid;
   uint32_t target = kMediumRid;
   std::string written;
@@ -85,7 +90,8 @@ class Fake : public PastePlatform {
   uint16_t ScanCode(uint32_t) override { return 0; }
   int SendKeys(const KeyEvent*, int count, uint32_t*) override {
     log.push_back("send@" + std::to_string(now));
-    return count;
+    send_calls++;
+    return fixed_answer ? answer : count;
   }
   void Sleep(int ms) override {
     now += ms;
@@ -220,6 +226,20 @@ int main() {
     CHECK(RunPaste(held, "x", 200, true) == PasteResult::kCopyOnly);
     CHECK(!held.hung && !held.Sent());
     CHECK(held.now == 20 + kFocusSettleMs + kModifierTimeoutMs);
+  }
+
+  // ---- what SendInput answers ----
+  // Both key-downs in: pasted. Fewer: copy only. A second call goes out only
+  // to release keys that went down and not up. An answer SendInput cannot
+  // give (below 0, above the count) is read as none in, or all in.
+  for (int answer : {-5, 0, 1, 2, 3, 4, 5, 1000}) {
+    Fake p;
+    p.fixed_answer = true;
+    p.answer = answer;
+    const PasteResult r = RunPaste(p, "x", 200, true);
+    CHECK(r == (answer >= 2 ? PasteResult::kPasted : PasteResult::kCopyOnly));
+    const bool owed = answer >= 1 && answer <= 3;
+    CHECK(p.send_calls == (owed ? 2 : 1));
   }
 
   // ---- administrator checks never send, whatever the timing ----

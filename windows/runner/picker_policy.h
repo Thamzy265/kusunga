@@ -396,6 +396,33 @@ inline std::vector<KeyEvent> PasteKeys(uint16_t ctrl_scan, uint16_t v_scan) {
           {kVkControl, ctrl_scan, true}};
 }
 
+// The key-ups owed when SendInput put only the first [inserted] of [keys]
+// into the input stream: one for each key that went down and not up, the
+// last pressed first. A key left down stays down for the whole system. A
+// count below 0 is read as none in, one above the size as all in.
+inline std::vector<KeyEvent> KeysToRelease(const std::vector<KeyEvent>& keys,
+                                           int inserted) {
+  std::vector<KeyEvent> down;
+  for (int i = 0; i < inserted && i < static_cast<int>(keys.size()); i++) {
+    const KeyEvent& key = keys[i];
+    if (!key.up) {
+      down.push_back(key);
+      continue;
+    }
+    for (auto it = down.begin(); it != down.end(); ++it) {
+      if (it->vk == key.vk) {
+        down.erase(it);
+        break;
+      }
+    }
+  }
+  std::vector<KeyEvent> owed;
+  for (auto it = down.rbegin(); it != down.rend(); ++it) {
+    owed.push_back({it->vk, it->scan, true});
+  }
+  return owed;
+}
+
 // ---- The paste flow ----
 
 // What the flow needs from Windows. Window handles are plain numbers here.
@@ -603,6 +630,12 @@ inline bool WaitForSteadyFocus(PastePlatform& p, uintptr_t target,
 // frame, or arrive in a gap, are no paste: one look that saw a focus window
 // was not enough, the flow said "pasted" and no toast showed. The same focus
 // window for 100 ms is taken as the app having settled.
+//
+// Why SendInput's answer is read (W7, third round): it says how many of the
+// four key events went in, in order, and the rest never arrive. Unread, a
+// Ctrl+V that did not go in was "pasted" with no toast, and a Ctrl that went
+// down and not up stayed down. The keys carry their scan codes, as a real
+// keyboard's do, for apps that read them.
 inline PasteResult RunPaste(PastePlatform& p, const std::string& text,
                             uintptr_t target, bool post) {
   const bool written = p.WriteClipboard(text);
@@ -635,10 +668,22 @@ inline PasteResult RunPaste(PastePlatform& p, const std::string& text,
       focus != watch.focus) {
     return PasteResult::kFocusTimeout;
   }
-  const std::vector<KeyEvent> keys = PasteKeys(0, 0);
+  const std::vector<KeyEvent> keys =
+      PasteKeys(p.ScanCode(kVkControl), p.ScanCode(kVkV));
+  const int count = static_cast<int>(keys.size());
   uint32_t error = 0;
-  p.SendKeys(keys.data(), static_cast<int>(keys.size()), &error);
-  return PasteResult::kPasted;
+  const int inserted =
+      std::max(0, std::min(count, p.SendKeys(keys.data(), count, &error)));
+  if (inserted < count) {
+    const std::vector<KeyEvent> owed = KeysToRelease(keys, inserted);
+    if (!owed.empty()) {
+      uint32_t release_error = 0;
+      p.SendKeys(owed.data(), static_cast<int>(owed.size()), &release_error);
+    }
+  }
+  // Ctrl down and V down went in: the app has its Ctrl+V. Fewer: no paste,
+  // the text stays on the clipboard and the "Copied" toast shows.
+  return inserted >= 2 ? PasteResult::kPasted : PasteResult::kCopyOnly;
 }
 
 }  // namespace kusunga

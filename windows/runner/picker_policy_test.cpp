@@ -2,6 +2,7 @@
 // placement, the paste flow with its focus and administrator checks). No
 // Windows dependencies, so this builds anywhere (see
 // tool/test_windows_policy.sh). It is not part of the Windows build.
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -199,6 +200,13 @@ class FakeRestoreWindow : public RestorePlatform {
 //     are lost. A focus can also go and come back a few times before it
 //     stays. The app reads the keys a moment after they are sent, and they go
 //     to the window that has the focus then (rule 4).
+//  8. SendInput puts the events into the input stream in order and returns
+//     how many went in; 0 when the input was blocked by another thread, and
+//     GetLastError says why (Microsoft Learn, SendInput). The rest never
+//     arrive: a key that went down and not up stays down for the whole
+//     system. The app has its Ctrl+V once V goes down while Ctrl is down. An
+//     app may read a key's scan code (WM_KEYDOWN's lParam, raw input) and
+//     ignore a key that has none, which no real keyboard sends.
 // When the user picks or presses Esc, the picker is the foreground window:
 // the key or click went to it.
 class FakeDesktop : public PastePlatform {
@@ -256,6 +264,12 @@ class FakeDesktop : public PastePlatform {
   int key_read_ms = 0;
   int activation_ms = 15;       // rule 3
   int modifiers_until_ms = -1;  // Ctrl still held until then (Ctrl+number)
+  // Rule 8: SendInput takes at most this many events, one number per call
+  // in turn (none left: all of them), and gives this error for the rest.
+  std::vector<int> insert_limits;
+  uint32_t insert_error = 5;  // ERROR_ACCESS_DENIED
+  // Rule 8: the app ignores keys that have no scan code.
+  bool needs_scan_codes = false;
   bool write_ok = true;
   // Notepad's integrity level (an administrator window is kHighRid; 0 when it
   // cannot be read). Kusunga runs at medium.
@@ -270,6 +284,7 @@ class FakeDesktop : public PastePlatform {
   uintptr_t pasted_into = 0;        // the window that got Ctrl+V
   bool keys_lost = false;           // Ctrl+V reached no focus window (rule 4)
   bool keys_on_frame = false;       // ... or only the frame (rule 7)
+  bool keys_ignored = false;        // ... or had no scan codes (rule 8)
   bool history_on_screen = false;   // Esc put the history window back on screen
   std::string written;
 
@@ -281,6 +296,7 @@ class FakeDesktop : public PastePlatform {
     pasted_into = 0;
     keys_lost = false;
     keys_on_frame = false;
+    keys_ignored = false;
     activated_by_hide = 0;
     reading_ = false;
     queue_ = kPicker;
@@ -389,16 +405,48 @@ class FakeDesktop : public PastePlatform {
   }
   bool ReadClipboardChange() override { return false; }
   bool ClipboardFree(uint32_t*) override { return true; }
-  uint16_t ScanCode(uint32_t) override { return 0; }
-  int SendKeys(const KeyEvent*, int count, uint32_t*) override {
-    Settle();
-    log.push_back("send");
-    sent_queue_ = queue_;
-    read_at_ = now + key_read_ms;
-    reading_ = true;
-    if (key_read_ms == 0) Read();
-    return count;
+  // Rule 8: Ctrl and V on a US keyboard.
+  uint16_t ScanCode(uint32_t vk) override {
+    if (vk == kVkControl) return 0x1D;
+    if (vk == kVkV) return 0x2F;
+    return 0;
   }
+  int SendKeys(const KeyEvent* keys, int count, uint32_t* error) override {
+    Settle();
+    bool presses = false;
+    for (int i = 0; i < count; i++) presses = presses || !keys[i].up;
+    log.push_back(presses ? "send" : "release");
+    int inserted = count;
+    if (!insert_limits.empty()) {
+      inserted = std::min(count, insert_limits.front());
+      insert_limits.erase(insert_limits.begin());
+    }
+    if (inserted < count) *error = insert_error;
+    bool paste = false;
+    for (int i = 0; i < inserted; i++) {
+      const KeyEvent& key = keys[i];
+      if (!key.up && key.vk == kVkV && IsDown(kVkControl)) {
+        paste = true;
+        with_scan_codes_ = key.scan != 0 && ctrl_scan_ != 0;
+      }
+      if (key.up) {
+        down_.erase(std::remove(down_.begin(), down_.end(), key.vk),
+                    down_.end());
+      } else if (!IsDown(key.vk)) {
+        down_.push_back(key.vk);
+        if (key.vk == kVkControl) ctrl_scan_ = key.scan;
+      }
+    }
+    if (paste) {
+      sent_queue_ = queue_;
+      read_at_ = now + key_read_ms;
+      reading_ = true;
+      if (key_read_ms == 0) Read();
+    }
+    return inserted;
+  }
+  // Rule 8: keys that went down and have not come up.
+  int KeysDown() const { return static_cast<int>(down_.size()); }
   // Time goes by; keys on their way are read when their moment comes.
   void Sleep(int ms) override {
     const int end = now + ms;
@@ -430,6 +478,13 @@ class FakeDesktop : public PastePlatform {
   bool reading_ = false;       // keys sent, not yet read by the app
   int read_at_ = 0;
   uintptr_t sent_queue_ = 0;   // the foreground queue when they were sent
+  std::vector<uint32_t> down_;  // rule 8
+  uint16_t ctrl_scan_ = 0;
+  bool with_scan_codes_ = false;
+
+  bool IsDown(uint32_t vk) const {
+    return std::find(down_.begin(), down_.end(), vk) != down_.end();
+  }
 
   // The app reads the keys (rules 4 and 7).
   void Read() {
@@ -442,6 +497,10 @@ class FakeDesktop : public PastePlatform {
     if (HasInnerFocus() && FocusWindow() == front_) {
       keys_lost = true;  // rule 7: the frame does not paste
       keys_on_frame = true;
+      return;
+    }
+    if (needs_scan_codes && !with_scan_codes_) {
+      keys_ignored = true;  // rule 8
       return;
     }
     pasted_into = front_;
@@ -922,6 +981,36 @@ int main() {
     // Both small shapes fit only because there is no minimum.
     Rect toast = ToastFrame(0, 0, Rect{0, 0, 1920, 1080}, 1.0);
     CHECK(toast.Height() < MinTrackSize(false, 1.0).height);
+  }
+
+  // ---- Ctrl+V's keys, and the key-ups owed when only some went in ----
+  {
+    const std::vector<KeyEvent> keys = PasteKeys(0x1D, 0x2F);
+    CHECK(keys.size() == 4);
+    CHECK(keys[0].vk == kVkControl && keys[0].scan == 0x1D && !keys[0].up);
+    CHECK(keys[1].vk == kVkV && keys[1].scan == 0x2F && !keys[1].up);
+    CHECK(keys[2].vk == kVkV && keys[2].scan == 0x2F && keys[2].up);
+    CHECK(keys[3].vk == kVkControl && keys[3].scan == 0x1D && keys[3].up);
+    // Nothing in, or everything in: nothing owed.
+    CHECK(KeysToRelease(keys, 0).empty());
+    CHECK(KeysToRelease(keys, 4).empty());
+    // Ctrl down only: Ctrl up, with its scan code.
+    const std::vector<KeyEvent> one = KeysToRelease(keys, 1);
+    CHECK(one.size() == 1);
+    CHECK(one.size() == 1 && one[0].vk == kVkControl && one[0].up &&
+          one[0].scan == 0x1D);
+    // Both down: V up, then Ctrl up (the last pressed first).
+    const std::vector<KeyEvent> two = KeysToRelease(keys, 2);
+    CHECK(two.size() == 2);
+    CHECK(two.size() == 2 && two[0].vk == kVkV && two[0].up &&
+          two[0].scan == 0x2F && two[1].vk == kVkControl && two[1].up);
+    // V already up: Ctrl up.
+    const std::vector<KeyEvent> three = KeysToRelease(keys, 3);
+    CHECK(three.size() == 1);
+    CHECK(three.size() == 1 && three[0].vk == kVkControl && three[0].up);
+    // A count SendInput cannot give is read as none in, or all in.
+    CHECK(KeysToRelease(keys, -1).empty());
+    CHECK(KeysToRelease(keys, 9).empty());
   }
 
   // ---- paste flow ----
@@ -1614,6 +1703,90 @@ int main() {
       }
     }
     CHECK(cases == 4 * 4 * 3 * 3);
+  }
+
+  // ---- W7, third round: Windows takes fewer keys than were sent ----
+  {
+    // The pretend desktop keeps rule 8. SendInput took Ctrl only: no Ctrl+V,
+    // and Ctrl stays down for the whole system.
+    D d;
+    d.insert_limits = {1};
+    d.Activate(D::kNotepad);
+    d.HidePicker();
+    d.Sleep(d.activation_ms);
+    CHECK(d.SendCtrlV() == 1);
+    d.Finish();
+    CHECK(d.pasted_into == 0 && !d.keys_lost && d.KeysDown() == 1);
+    // Both key-downs went in: the app has its Ctrl+V, and V and Ctrl stay
+    // down.
+    D e;
+    e.insert_limits = {2};
+    e.Activate(D::kNotepad);
+    e.HidePicker();
+    e.Sleep(e.activation_ms);
+    CHECK(e.SendCtrlV() == 2);
+    CHECK(e.pasted_into == D::kNotepad && e.KeysDown() == 2);
+    // An app that reads scan codes ignores keys without one; the same keys
+    // with their scan codes paste.
+    D f;
+    f.needs_scan_codes = true;
+    f.Activate(D::kNotepad);
+    f.HidePicker();
+    f.Sleep(f.activation_ms);
+    SendCtrlVUnchecked(f);
+    CHECK(f.pasted_into == 0 && f.keys_ignored && f.KeysDown() == 0);
+    f.SendCtrlV();
+    CHECK(f.pasted_into == D::kNotepad);
+  }
+  {
+    // The flow up to 6f3ddae did not look at SendInput's answer. When no
+    // Ctrl+V went in it said "pasted", with no toast; with Ctrl alone in,
+    // Ctrl stayed down too. Now it is copy only, the "Copied" toast shows,
+    // and a key that went down is released.
+    for (int limit : {0, 1}) {
+      D old;
+      old.insert_limits = {limit};
+      CHECK(OneLookPaste(old, "x", D::kNotepad, true) == PasteResult::kPasted);
+      old.Finish();
+      CHECK(old.pasted_into == 0 && old.KeysDown() == limit);
+      D d;
+      d.insert_limits = {limit};
+      CHECK(RunPaste(d, "x", D::kNotepad, true) == PasteResult::kCopyOnly);
+      d.Finish();
+      CHECK(d.pasted_into == 0 && d.KeysDown() == 0);
+      CHECK(d.Did("release") == (limit == 1));
+    }
+    // Both key-downs in (and V's key-up, or not): the paste happened; the
+    // keys still down are released.
+    for (int limit : {2, 3}) {
+      D d;
+      d.insert_limits = {limit};
+      CHECK(RunPaste(d, "x", D::kNotepad, true) == PasteResult::kPasted);
+      CHECK(d.pasted_into == D::kNotepad && d.KeysDown() == 0);
+      CHECK(d.log == (std::vector<std::string>{"write", "activate", "hide",
+                                               "send", "release"}));
+    }
+    // Everything in: one call, nothing to release.
+    D all;
+    CHECK(RunPaste(all, "x", D::kNotepad, true) == PasteResult::kPasted);
+    CHECK(all.KeysDown() == 0 && !all.Did("release"));
+    // The release refused as well: nothing more the flow can do; the next
+    // real press of Ctrl releases it.
+    D stuck;
+    stuck.insert_limits = {1, 0};
+    CHECK(RunPaste(stuck, "x", D::kNotepad, true) == PasteResult::kCopyOnly);
+    CHECK(stuck.Did("release") && stuck.KeysDown() == 1);
+    // An app that reads scan codes: the old flow's keys had none (wScan 0),
+    // and it said "pasted"; the fix sends them.
+    D old_scan;
+    old_scan.needs_scan_codes = true;
+    CHECK(OneLookPaste(old_scan, "x", D::kNotepad, true) ==
+          PasteResult::kPasted);
+    CHECK(old_scan.pasted_into == 0 && old_scan.keys_ignored);
+    D scan;
+    scan.needs_scan_codes = true;
+    CHECK(RunPaste(scan, "x", D::kNotepad, true) == PasteResult::kPasted);
+    CHECK(scan.pasted_into == D::kNotepad && !scan.keys_ignored);
   }
 
   // ---- E1: Esc gives the focus back to the window that was in front ----
