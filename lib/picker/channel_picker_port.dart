@@ -23,7 +23,8 @@ import 'shortcut.dart';
 /// Native to Dart: `shortcutPressed` (native shows the picker
 /// when Dart has answered) and `dismissed`; Windows also sends `pasteTrace`
 /// `[[name, number], ...]` after each paste (W7), each name a `pasteTrace...`
-/// log code. A trace that is anything else is dropped whole.
+/// log code and each number an int32. A trace that is anything else is
+/// dropped whole.
 class ChannelPickerPort implements PickerPort {
   ChannelPickerPort({MethodChannel? channel})
     : _channel = channel ?? const MethodChannel('com.wnasoni.kusunga/picker') {
@@ -52,14 +53,21 @@ class ChannelPickerPort implements PickerPort {
   /// The most steps a trace may have: the flow has 18, each at most once.
   static const maxTraceSteps = 32;
 
+  /// The numbers a step may carry: the int32 range, all the bridge sends
+  /// (picker_bridge.cpp). A wider number did not come from the bridge, and
+  /// could hold up to eight characters of text (W7-T1).
+  static const minTraceNumber = -0x80000000;
+  static const maxTraceNumber = 0x7FFFFFFF;
+
   static final _traceCodes = {
     for (final c in LogCode.values)
       if (c.name.startsWith('pasteTrace')) c.name: c,
   };
 
   /// The steps of a `pasteTrace` call, or null unless every one is a
-  /// `[name, number]` pair whose name is a trace code: no text can reach the
-  /// log this way.
+  /// `[name, number]` pair whose name is a trace code and whose number is in
+  /// the int32 range: no string reaches the log this way, and no number the
+  /// bridge could not have sent.
   static List<(LogCode, int)>? _traceSteps(Object? arguments) {
     if (arguments is! List ||
         arguments.isEmpty ||
@@ -71,7 +79,12 @@ class ChannelPickerPort implements PickerPort {
       if (step is! List || step.length != 2) return null;
       final [name, value] = step;
       final code = name is String ? _traceCodes[name] : null;
-      if (code == null || value is! int) return null;
+      if (code == null ||
+          value is! int ||
+          value < minTraceNumber ||
+          value > maxTraceNumber) {
+        return null;
+      }
       steps.add((code, value));
     }
     return steps;
