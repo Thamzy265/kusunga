@@ -29,7 +29,9 @@ class ClipboardBridge;
 //    "hideToast", "canPost" and "requestPostAccess" (both always true here),
 //    "permissionSnapshot" (no answer: a Mac-only diagnostic);
 //  - native calls "shortcutPressed" (and shows the picker once Dart has
-//    answered, or after 300 ms) and "dismissed".
+//    answered, or after 300 ms) and "dismissed"; after each paste it calls
+//    "pasteTrace" [[name, number], ...], what the flow did step by step (W7:
+//    kusunga::TraceStep, log codes and numbers only).
 // The window that had focus is remembered by handle only, in memory, from the
 // moment the shortcut is pressed until the picker is gone. It is never stored
 // or logged.
@@ -86,6 +88,7 @@ class PickerBridge {
 
   std::string RunPasteFlow(const std::string& text, bool post,
                            bool skip_history);
+  void SendPasteTrace(const std::vector<kusunga::TraceEntry>& trace);
 
   HWND window_;
   kusunga::OwnClipboardChanges* own_;

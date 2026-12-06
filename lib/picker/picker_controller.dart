@@ -61,12 +61,17 @@ class PickerController extends ChangeNotifier {
     required this._log,
     required this.isMac,
     this.toastDuration = const Duration(seconds: 4),
+    this.logPasteTrace = kDebugMode,
   }) : _shortcut = PickerShortcut.defaultFor(isMac: isMac);
 
   final PickerPort port;
   final ErrorLog _log;
   final bool isMac;
   final Duration toastDuration;
+
+  /// Writes Windows' paste trace (W7) to the log: about 16 lines a paste, so
+  /// debug builds only for now (the PM's CI build is one).
+  final bool logPasteTrace;
 
   /// The search index. It lives as long as the controller, not the picker, so
   /// opening the picker never rebuilds it; it is filled in small steps in the
@@ -287,6 +292,11 @@ class PickerController extends ChangeNotifier {
         if (_pasting || _mode != WindowMode.picker) return;
         _mode = WindowMode.manage;
         _notify();
+      case PasteTraced(:final steps):
+        if (!logPasteTrace) return;
+        for (final (code, value) in steps) {
+          _log.log(code, value);
+        }
     }
   }
 

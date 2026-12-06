@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 
+import '../log/app_log.dart';
 import 'picker_port.dart';
 import 'shortcut.dart';
 
@@ -20,7 +21,9 @@ import 'shortcut.dart';
 ///    answers a number (bit 1 post allowed, 2 accessibility trusted, 4 listen
 ///    allowed) for the log; `paste` may also answer `pastedForced` (debug).
 /// Native to Dart: `shortcutPressed` (native shows the picker
-/// when Dart has answered) and `dismissed`.
+/// when Dart has answered) and `dismissed`; Windows also sends `pasteTrace`
+/// `[[name, number], ...]` after each paste (W7), each name a `pasteTrace...`
+/// log code. A trace that is anything else is dropped whole.
 class ChannelPickerPort implements PickerPort {
   ChannelPickerPort({MethodChannel? channel})
     : _channel = channel ?? const MethodChannel('com.wnasoni.kusunga/picker') {
@@ -39,8 +42,39 @@ class ChannelPickerPort implements PickerPort {
         _events.add(const ShortcutPressed());
       case 'dismissed':
         _events.add(const PickerDismissed());
+      case 'pasteTrace':
+        final steps = _traceSteps(call.arguments);
+        if (steps != null) _events.add(PasteTraced(steps));
     }
     return null;
+  }
+
+  /// The most steps a trace may have: the flow has 18, each at most once.
+  static const maxTraceSteps = 32;
+
+  static final _traceCodes = {
+    for (final c in LogCode.values)
+      if (c.name.startsWith('pasteTrace')) c.name: c,
+  };
+
+  /// The steps of a `pasteTrace` call, or null unless every one is a
+  /// `[name, number]` pair whose name is a trace code: no text can reach the
+  /// log this way.
+  static List<(LogCode, int)>? _traceSteps(Object? arguments) {
+    if (arguments is! List ||
+        arguments.isEmpty ||
+        arguments.length > maxTraceSteps) {
+      return null;
+    }
+    final steps = <(LogCode, int)>[];
+    for (final step in arguments) {
+      if (step is! List || step.length != 2) return null;
+      final [name, value] = step;
+      final code = name is String ? _traceCodes[name] : null;
+      if (code == null || value is! int) return null;
+      steps.add((code, value));
+    }
+    return steps;
   }
 
   Future<T?> _invoke<T>(String method, [Object? arguments]) async {

@@ -639,7 +639,6 @@ inline FocusState LookAtFocus(PastePlatform& p, uintptr_t target,
   return FocusState::kReady;
 }
 
-// How the focus wait went.
 // How the focus wait went. The times are for the paste trace, in ms from the
 // [from] WaitForSteadyFocus is given; -1 never.
 struct FocusWatch {

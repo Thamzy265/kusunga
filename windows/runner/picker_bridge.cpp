@@ -631,9 +631,25 @@ std::string PickerBridge::RunPasteFlow(const std::string& text, bool post,
   pasting_ = true;
   WinPastePlatform platform(this, window_, format_own_, own_, skip_history,
                             watcher_);
+  std::vector<kusunga::TraceEntry> trace;
   const kusunga::PasteResult result = kusunga::RunPaste(
-      platform, text, reinterpret_cast<uintptr_t>(target_), post);
+      platform, text, reinterpret_cast<uintptr_t>(target_), post, &trace);
   target_ = nullptr;
   pasting_ = false;
+  SendPasteTrace(trace);
   return kusunga::PasteResultName(result);
+}
+
+// The paste trace for Dart's log (W7): each step's log code and its number,
+// nothing else. Dart writes it in debug builds.
+void PickerBridge::SendPasteTrace(
+    const std::vector<kusunga::TraceEntry>& trace) {
+  EncodableList steps;
+  for (const kusunga::TraceEntry& entry : trace) {
+    steps.push_back(EncodableValue(EncodableList{
+        EncodableValue(kusunga::TraceStepName(entry.step)),
+        EncodableValue(static_cast<int32_t>(entry.value))}));
+  }
+  channel_->InvokeMethod(
+      "pasteTrace", std::make_unique<EncodableValue>(std::move(steps)));
 }
