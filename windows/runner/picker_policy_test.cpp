@@ -207,6 +207,16 @@ class FakeRestoreWindow : public RestorePlatform {
 //     system. The app has its Ctrl+V once V goes down while Ctrl is down. An
 //     app may read a key's scan code (WM_KEYDOWN's lParam, raw input) and
 //     ignore a key that has none, which no real keyboard sends.
+//  9. One window at a time may have the clipboard open: OpenClipboard fails
+//     while another window has it, with ERROR_ACCESS_DENIED (Microsoft
+//     Learn, OpenClipboard). Windows posts WM_CLIPBOARDUPDATE to every
+//     listener after a change. Kusunga's watcher is one: it handles the
+//     message on Kusunga's thread once the paste flow returns, and opens the
+//     clipboard for a moment to read the pick, unless the change is a
+//     snippet's, which it skips unread (OwnClipboardChanges). Other apps
+//     (Windows' clipboard history, another clipboard manager) can hold it
+//     open for a while too. An app pastes by opening the clipboard as it
+//     reads Ctrl+V; when that fails, nothing is pasted.
 // When the user picks or presses Esc, the picker is the foreground window:
 // the key or click went to it.
 class FakeDesktop : public PastePlatform {
@@ -270,6 +280,17 @@ class FakeDesktop : public PastePlatform {
   uint32_t insert_error = 5;  // ERROR_ACCESS_DENIED
   // Rule 8: the app ignores keys that have no scan code.
   bool needs_scan_codes = false;
+  // Rule 9: Kusunga's clipboard watcher is listening; the flow's write is a
+  // snippet's, which it skips unread.
+  bool watcher = true;
+  bool snippet = false;
+  // Rule 9: once the flow returns, the watcher handles WM_CLIPBOARDUPDATE
+  // this long after, and holds the clipboard open this long.
+  int watcher_pump_ms = 1;
+  int watcher_hold_ms = 3;
+  // Rule 9: another app has the clipboard open from, until (absolute ms).
+  int other_holds_from = -1;
+  int other_holds_until = -1;
   bool write_ok = true;
   // Notepad's integrity level (an administrator window is kHighRid; 0 when it
   // cannot be read). Kusunga runs at medium.
@@ -285,6 +306,7 @@ class FakeDesktop : public PastePlatform {
   bool keys_lost = false;           // Ctrl+V reached no focus window (rule 4)
   bool keys_on_frame = false;       // ... or only the frame (rule 7)
   bool keys_ignored = false;        // ... or had no scan codes (rule 8)
+  bool clipboard_busy = false;      // ... or met a clipboard open (rule 9)
   bool history_on_screen = false;   // Esc put the history window back on screen
   std::string written;
 
@@ -297,6 +319,10 @@ class FakeDesktop : public PastePlatform {
     keys_lost = false;
     keys_on_frame = false;
     keys_ignored = false;
+    clipboard_busy = false;
+    change_unread_ = false;
+    watcher_from_ = -1;
+    watcher_until_ = -1;
     activated_by_hide = 0;
     reading_ = false;
     queue_ = kPicker;
@@ -309,6 +335,7 @@ class FakeDesktop : public PastePlatform {
   bool WriteClipboard(const std::string& text) override {
     log.push_back("write");
     written = text;
+    change_unread_ = watcher && write_ok;  // rule 9
     return write_ok;
   }
   void HidePicker() override {
@@ -403,8 +430,19 @@ class FakeDesktop : public PastePlatform {
   bool ModifiersDown() override {
     return modifiers_until_ms >= 0 && now < modifiers_until_ms;
   }
-  bool ReadClipboardChange() override { return false; }
-  bool ClipboardFree(uint32_t*) override { return true; }
+  // Rule 9: the watcher reads the change now; the message that follows finds
+  // it read.
+  bool ReadClipboardChange() override {
+    if (!change_unread_) return false;
+    log.push_back("watcher");
+    change_unread_ = false;
+    return true;
+  }
+  bool ClipboardFree(uint32_t* error) override {
+    if (!ClipboardOpenElsewhere()) return true;
+    *error = 5;  // ERROR_ACCESS_DENIED
+    return false;
+  }
   // Rule 8: Ctrl and V on a US keyboard.
   uint16_t ScanCode(uint32_t vk) override {
     if (vk == kVkControl) return 0x1D;
@@ -422,6 +460,14 @@ class FakeDesktop : public PastePlatform {
       insert_limits.erase(insert_limits.begin());
     }
     if (inserted < count) *error = insert_error;
+    if (change_unread_) {
+      // Rule 9: the flow returns now; the watcher reads the change after.
+      change_unread_ = false;
+      if (!snippet) {
+        watcher_from_ = now + watcher_pump_ms;
+        watcher_until_ = watcher_from_ + watcher_hold_ms;
+      }
+    }
     bool paste = false;
     for (int i = 0; i < inserted; i++) {
       const KeyEvent& key = keys[i];
@@ -481,6 +527,18 @@ class FakeDesktop : public PastePlatform {
   std::vector<uint32_t> down_;  // rule 8
   uint16_t ctrl_scan_ = 0;
   bool with_scan_codes_ = false;
+  bool change_unread_ = false;  // rule 9: the watcher has a change to read
+  int watcher_from_ = -1;       // when it holds the clipboard open
+  int watcher_until_ = -1;
+
+  // Rule 9: a window other than the flow's has the clipboard open now.
+  bool ClipboardOpenElsewhere() const {
+    if (other_holds_from >= 0 && now >= other_holds_from &&
+        now < other_holds_until) {
+      return true;
+    }
+    return watcher_from_ >= 0 && now >= watcher_from_ && now < watcher_until_;
+  }
 
   bool IsDown(uint32_t vk) const {
     return std::find(down_.begin(), down_.end(), vk) != down_.end();
@@ -501,6 +559,10 @@ class FakeDesktop : public PastePlatform {
     }
     if (needs_scan_codes && !with_scan_codes_) {
       keys_ignored = true;  // rule 8
+      return;
+    }
+    if (ClipboardOpenElsewhere()) {
+      clipboard_busy = true;  // rule 9
       return;
     }
     pasted_into = front_;
@@ -1276,7 +1338,8 @@ int main() {
     CHECK(d.pasted_into == D::kNotepad);
     CHECK(d.flashes == 0);
     CHECK(d.activated_by_hide == 0);
-    CHECK(d.log == (std::vector<std::string>{"write", "activate", "hide", "send"}));
+    CHECK(d.log == (std::vector<std::string>{"write", "activate", "hide",
+                                             "watcher", "send"}));
     CHECK(d.hidden_at == 0);
     CHECK(d.Foreground() == D::kNotepad);
     CHECK(d.written == "hello");
@@ -1510,7 +1573,8 @@ int main() {
     d.notepad_kind = D::Kind::kConsole;
     CHECK(RunPaste(d, "x", D::kNotepad, true) == PasteResult::kPasted);
     CHECK(d.pasted_into == D::kNotepad && !d.keys_lost);
-    CHECK(d.log == (std::vector<std::string>{"write", "activate", "hide", "send"}));
+    CHECK(d.log == (std::vector<std::string>{"write", "activate", "hide",
+                                             "watcher", "send"}));
   }
   {
     // Every kind of window on the desktops of the W7 sweep: the foreground
@@ -1764,7 +1828,7 @@ int main() {
       CHECK(RunPaste(d, "x", D::kNotepad, true) == PasteResult::kPasted);
       CHECK(d.pasted_into == D::kNotepad && d.KeysDown() == 0);
       CHECK(d.log == (std::vector<std::string>{"write", "activate", "hide",
-                                               "send", "release"}));
+                                               "watcher", "send", "release"}));
     }
     // Everything in: one call, nothing to release.
     D all;
@@ -1787,6 +1851,138 @@ int main() {
     scan.needs_scan_codes = true;
     CHECK(RunPaste(scan, "x", D::kNotepad, true) == PasteResult::kPasted);
     CHECK(scan.pasted_into == D::kNotepad && !scan.keys_ignored);
+  }
+
+  // ---- W7, third round: the clipboard is free when Ctrl+V goes out ----
+  {
+    // The pretend desktop keeps rule 9. Kusunga's watcher reads a history
+    // pick once the flow returns; an app that reads its Ctrl+V while the
+    // watcher has the clipboard open pastes nothing.
+    D d;
+    d.key_read_ms = 2;
+    d.WriteClipboard("x");
+    d.Activate(D::kNotepad);
+    d.HidePicker();
+    d.Sleep(d.activation_ms);
+    uint32_t error = 0;
+    CHECK(d.ClipboardFree(&error));
+    d.SendCtrlV();
+    d.Finish();
+    CHECK(d.clipboard_busy && d.pasted_into == 0);
+    // Read before the keys go out, it holds nothing afterwards.
+    D e;
+    e.key_read_ms = 2;
+    e.WriteClipboard("x");
+    e.Activate(D::kNotepad);
+    e.HidePicker();
+    e.Sleep(e.activation_ms);
+    CHECK(e.ReadClipboardChange());
+    CHECK(!e.ReadClipboardChange());  // read once
+    e.SendCtrlV();
+    e.Finish();
+    CHECK(!e.clipboard_busy && e.pasted_into == D::kNotepad);
+    // Another app holding it: OpenClipboard fails, ERROR_ACCESS_DENIED.
+    D f;
+    f.other_holds_from = 0;
+    f.other_holds_until = 50;
+    error = 0;
+    CHECK(!f.ClipboardFree(&error) && error == 5);
+    f.Sleep(50);
+    CHECK(f.ClipboardFree(&error));
+  }
+  {
+    // The model sees the race. The flow up to 6f3ddae sent Ctrl+V and
+    // returned; the watcher then read the pick while the app was opening the
+    // clipboard to paste it. The app pasted nothing, the flow had said
+    // "pasted", and no toast showed. Ctrl+V by hand works: the watcher is
+    // long done by then.
+    D old;
+    old.key_read_ms = 2;
+    CHECK(OneLookPaste(old, "x", D::kNotepad, true) == PasteResult::kPasted);
+    old.Finish();
+    CHECK(old.clipboard_busy && old.pasted_into == 0);
+    old.SendCtrlV();
+    old.Finish();
+    CHECK(old.pasted_into == D::kNotepad);
+    // A snippet's change is skipped unread: the same flow pasted it.
+    D snippet;
+    snippet.snippet = true;
+    snippet.key_read_ms = 2;
+    CHECK(OneLookPaste(snippet, "x", D::kNotepad, true) ==
+          PasteResult::kPasted);
+    snippet.Finish();
+    CHECK(!snippet.clipboard_busy && snippet.pasted_into == D::kNotepad);
+    // The fix has the watcher read the pick before the keys go out.
+    for (bool is_snippet : {false, true}) {
+      for (int read_ms : {0, 1, 2, 3, 9}) {
+        D d;
+        d.snippet = is_snippet;
+        d.key_read_ms = read_ms;
+        CHECK(RunPaste(d, "x", D::kNotepad, true) == PasteResult::kPasted);
+        d.Finish();
+        CHECK(!d.clipboard_busy && d.pasted_into == D::kNotepad);
+        CHECK(d.log == (std::vector<std::string>{"write", "activate", "hide",
+                                                 "watcher", "send"}));
+      }
+    }
+  }
+  {
+    // Another app has the clipboard open (Windows' clipboard history,
+    // another clipboard manager): the flow waits for it, up to 200 ms after
+    // the focus held still (here at 120 ms), then sends.
+    D d;
+    d.other_holds_from = 0;
+    d.other_holds_until = 300;
+    CHECK(RunPaste(d, "x", D::kNotepad, true) == PasteResult::kPasted);
+    CHECK(d.pasted_into == D::kNotepad && !d.clipboard_busy);
+    CHECK(d.now == 300);
+    // The flow up to 6f3ddae sent at 20 ms, into a clipboard the app could
+    // not open.
+    D old;
+    old.other_holds_from = 0;
+    old.other_holds_until = 300;
+    CHECK(OneLookPaste(old, "x", D::kNotepad, true) == PasteResult::kPasted);
+    CHECK(old.clipboard_busy && old.pasted_into == 0);
+    // Held longer: no keys after 200 ms; copy only, the "Copied" toast.
+    D held;
+    held.other_holds_from = 0;
+    held.other_holds_until = INT32_MAX;
+    CHECK(RunPaste(held, "x", D::kNotepad, true) == PasteResult::kCopyOnly);
+    CHECK(!held.Did("send") && held.pasted_into == 0);
+    CHECK(held.now == 20 + kFocusSettleMs + kClipboardTimeoutMs);
+    // The focus goes while the flow waits for the clipboard: the check
+    // before sending sees it, and nothing is sent.
+    D moved;
+    moved.other_holds_from = 0;
+    moved.other_holds_until = 200;
+    moved.notepad_focus_lost_at = 150;
+    CHECK(RunPaste(moved, "x", D::kNotepad, true) ==
+          PasteResult::kFocusTimeout);
+    CHECK(!moved.Did("send") && !moved.keys_lost);
+  }
+  {
+    // Nothing for the watcher to read (not listening): nothing logged, and
+    // no wait.
+    D d;
+    d.watcher = false;
+    CHECK(RunPaste(d, "x", D::kNotepad, true) == PasteResult::kPasted);
+    CHECK(d.log ==
+          (std::vector<std::string>{"write", "activate", "hide", "send"}));
+    CHECK(d.now == 20 + kFocusSettleMs);
+    // Copy only, an administrator window, a focus that never comes: the flow
+    // returns before the clipboard step, and the watcher reads the pick
+    // afterwards, as before.
+    D copy;
+    CHECK(RunPaste(copy, "x", D::kNotepad, false) == PasteResult::kCopyOnly);
+    D admin;
+    admin.notepad_level = kHighRid;
+    CHECK(RunPaste(admin, "x", D::kNotepad, true) ==
+          PasteResult::kTargetElevated);
+    D hung;
+    hung.notepad_activates = false;
+    CHECK(RunPaste(hung, "x", D::kNotepad, true) ==
+          PasteResult::kFocusTimeout);
+    for (const D* r : {&copy, &admin, &hung}) CHECK(!r->Did("watcher"));
   }
 
   // ---- E1: Esc gives the focus back to the window that was in front ----

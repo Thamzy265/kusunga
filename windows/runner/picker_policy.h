@@ -505,6 +505,7 @@ inline const char* PasteResultName(PasteResult r) {
 constexpr int kFocusTimeoutMs = 500;
 constexpr int kFocusSettleMs = 100;
 constexpr int kModifierTimeoutMs = 300;
+constexpr int kClipboardTimeoutMs = 200;
 constexpr int kPollMs = 10;
 
 // The milliseconds from [from] to [to], two NowMs() readings. NowMs() counts
@@ -599,11 +600,12 @@ inline bool WaitForSteadyFocus(PastePlatform& p, uintptr_t target,
 // its focus, so that is decided next, before any wait (reviewer L3).
 // Otherwise wait for the window to be in front with a keyboard focus window
 // (seen within 500 ms) and for that focus window to hold still for 100 ms (600
-// ms in all at most), and only then send Ctrl+V, not before the picker's
-// modifier keys are released (up to 300 ms more, otherwise copy only). Right
-// before sending the window must still be in front with the same focus
-// window. Never sends into our own window or into any window that is not in
-// front.
+// ms in all at most). Ctrl+V goes out only then, once the picker's modifier
+// keys are released (up to 300 ms more, otherwise copy only), Kusunga's own
+// clipboard watcher has read the pick, and no window has the clipboard open
+// (up to 200 ms more, otherwise copy only). Right before sending the window
+// must still be in front with the same focus window. Never sends into our own
+// window or into any window that is not in front.
 //
 // Why the window is activated before the picker hides (W7): hiding the active
 // window makes Windows activate another window of its own choosing (SW_HIDE),
@@ -630,6 +632,15 @@ inline bool WaitForSteadyFocus(PastePlatform& p, uintptr_t target,
 // frame, or arrive in a gap, are no paste: one look that saw a focus window
 // was not enough, the flow said "pasted" and no toast showed. The same focus
 // window for 100 ms is taken as the app having settled.
+//
+// Why the clipboard must be free (W7, third round): the app pastes by opening
+// the clipboard as it reads Ctrl+V, and that fails while another window has
+// it open. Kusunga's own watcher runs on this thread: it read a history pick
+// (WM_CLIPBOARDUPDATE) only once the flow returned, just as the keys
+// arrived, and could hold the clipboard while the app tried to paste. (A
+// snippet's change it skips unread.) Other apps that watch the clipboard
+// read the change as soon as it is made; the waits above usually give them
+// the time, and the check covers the rest.
 //
 // Why SendInput's answer is read (W7, third round): it says how many of the
 // four key events went in, in order, and the rest never arrive. Unread, a
@@ -661,6 +672,15 @@ inline PasteResult RunPaste(PastePlatform& p, const std::string& text,
   // A modifier still down after 300 ms: the app would see Ctrl+Shift+V, so no
   // keys are sent. The text stays on the clipboard (lead decision).
   if (!WaitUntil(p, kModifierTimeoutMs, [&] { return !p.ModifiersDown(); })) {
+    return PasteResult::kCopyOnly;
+  }
+  // Kusunga's watcher reads the pick now; then no window may have the
+  // clipboard open. Still open after 200 ms: the app could not paste, so no
+  // keys are sent.
+  p.ReadClipboardChange();
+  uint32_t clipboard_error = 0;
+  if (!WaitUntil(p, kClipboardTimeoutMs,
+                 [&] { return p.ClipboardFree(&clipboard_error); })) {
     return PasteResult::kCopyOnly;
   }
   uintptr_t focus = 0;

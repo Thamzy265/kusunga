@@ -45,6 +45,8 @@ class Fake : public PastePlatform {
   bool fixed_answer = false;
   int answer = 0;
   int send_calls = 0;
+  // Another window has the clipboard open until then (absolute ms).
+  int clipboard_busy_until = -1;
   uint32_t own = kMediumRid;
   uint32_t target = kMediumRid;
   std::string written;
@@ -85,8 +87,17 @@ class Fake : public PastePlatform {
   bool ModifiersDown() override {
     return modifiers_until_ms >= 0 && now < modifiers_until_ms;
   }
-  bool ReadClipboardChange() override { return false; }
-  bool ClipboardFree(uint32_t*) override { return true; }
+  bool ReadClipboardChange() override {
+    log.push_back("read");
+    return true;
+  }
+  bool ClipboardFree(uint32_t* error) override {
+    if (clipboard_busy_until >= 0 && now < clipboard_busy_until) {
+      *error = 5;  // ERROR_ACCESS_DENIED
+      return false;
+    }
+    return true;
+  }
   uint16_t ScanCode(uint32_t) override { return 0; }
   int SendKeys(const KeyEvent*, int count, uint32_t*) override {
     log.push_back("send@" + std::to_string(now));
@@ -242,6 +253,30 @@ int main() {
     CHECK(p.send_calls == (owed ? 2 : 1));
   }
 
+  // ---- the clipboard wait at its limit: free by 200 ms, or 1 ms late ----
+  // It starts once the focus has held still and the modifiers are up: here
+  // at 120 ms.
+  for (int busy : {0, 1, 199, 200}) {
+    Fake p;
+    p.clipboard_busy_until = 20 + kFocusSettleMs + busy;
+    CHECK(RunPaste(p, "x", 200, true) == PasteResult::kPasted);
+    CHECK(p.SentAt() >= 20 + kFocusSettleMs + busy);
+    CHECK(p.SentAt() <= 20 + kFocusSettleMs + kClipboardTimeoutMs);
+  }
+  {
+    Fake p;
+    p.clipboard_busy_until = 20 + kFocusSettleMs + kClipboardTimeoutMs + 1;
+    CHECK(RunPaste(p, "x", 200, true) == PasteResult::kCopyOnly);
+    CHECK(!p.Sent() && p.now == 20 + kFocusSettleMs + kClipboardTimeoutMs);
+  }
+  {  // the window is stolen while the clipboard is waited for
+    Fake p;
+    p.clipboard_busy_until = 200;
+    p.steal_after_calls = 13;  // the 14th look is the one before sending
+    CHECK(RunPaste(p, "x", 200, true) == PasteResult::kFocusTimeout);
+    CHECK(!p.Sent() && p.now == 200);
+  }
+
   // ---- administrator checks never send, whatever the timing ----
   for (uint32_t level : {kHighRid, kSystemRid, 0x3001u, 0x5000u}) {
     Fake p;
@@ -292,15 +327,17 @@ int main() {
     CHECK(!p.Sent());
   }
 
-  // ---- order of the steps: write, activate, hide, then send ----
+  // ---- order of the steps: write, activate, hide, read, then send ----
   // The window that was in front is activated while the picker is still the
-  // foreground window, and only then is the picker hidden (W7).
+  // foreground window, and only then is the picker hidden (W7). Kusunga's
+  // watcher reads the pick before the keys go out (W7, third round).
   {
     Fake p;
     RunPaste(p, "x", 200, true);
-    CHECK(p.log.size() == 4);
-    CHECK(p.log[0] == "write" && p.log[1] == "activate" && p.log[2] == "hide");
-    CHECK(p.log[3].rfind("send", 0) == 0);
+    CHECK(p.log.size() == 5);
+    CHECK(p.log.size() == 5 && p.log[0] == "write" && p.log[1] == "activate" &&
+          p.log[2] == "hide" && p.log[3] == "read" &&
+          p.log[4].rfind("send", 0) == 0);
   }
 
   // ---- key names: every damaged form is refused ----
