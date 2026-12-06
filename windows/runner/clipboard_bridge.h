@@ -64,6 +64,13 @@ class ClipboardBridge {
   std::optional<LRESULT> HandleMessage(UINT message, WPARAM wparam,
                                        LPARAM lparam);
 
+  // The picker's paste flow, before it sends Ctrl+V: reads the clipboard
+  // change now, exactly as WM_CLIPBOARDUPDATE would have it read once the
+  // flow returns (that message then finds it read). So the watcher never
+  // holds the clipboard open while the app pastes (W7). False if there is
+  // nothing to read: not listening, or no new change.
+  bool ReadChangeNow();
+
  private:
   void Start(std::unique_ptr<flutter::EventSink<flutter::EncodableValue>> sink);
   void Stop();

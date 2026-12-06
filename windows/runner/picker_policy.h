@@ -375,6 +375,27 @@ inline TrackSize MinTrackSize(bool small_shape, double scale) {
                    static_cast<int>(std::lround(kHistoryMinHeight * scale))};
 }
 
+// ---- Ctrl+V ----
+
+constexpr uint32_t kVkControl = 0x11;  // VK_CONTROL
+constexpr uint32_t kVkV = 0x56;        // 'V'
+
+// One key event for SendInput: the virtual key, the scan code of the key that
+// makes it (0: none), and whether it is the key going up.
+struct KeyEvent {
+  uint32_t vk;
+  uint16_t scan;
+  bool up;
+};
+
+// Ctrl down, V down, V up, Ctrl up.
+inline std::vector<KeyEvent> PasteKeys(uint16_t ctrl_scan, uint16_t v_scan) {
+  return {{kVkControl, ctrl_scan, false},
+          {kVkV, v_scan, false},
+          {kVkV, v_scan, true},
+          {kVkControl, ctrl_scan, true}};
+}
+
 // ---- The paste flow ----
 
 // What the flow needs from Windows. Window handles are plain numbers here.
@@ -390,22 +411,35 @@ class PastePlatform {
   virtual bool IsUsableTarget(uintptr_t window) = 0;
   // SetForegroundWindow on the window; called while the picker is still the
   // foreground window, and never hides or moves the picker itself (W7).
-  virtual void Activate(uintptr_t window) = 0;
+  // True if Windows took the call (for the paste trace only).
+  virtual bool Activate(uintptr_t window) = 0;
   // GetForegroundWindow: the window counts as in front once it is active,
   // which can be before its own thread has put its keyboard focus back.
   virtual uintptr_t Foreground() = 0;
-  // The window is the foreground thread's active window and that thread has
-  // a window with the keyboard focus (GetGUIThreadInfo for the foreground
-  // thread, whose input queue gets the keys; reviewer M1). Keys sent while
-  // there is no focus window go to the active window as WM_SYSKEYDOWN, which
-  // no app takes as a paste (W7).
-  virtual bool HasKeyboardFocus(uintptr_t window) = 0;
+  // GetGUIThreadInfo for the foreground thread, whose input queue gets the
+  // keys (reviewer M1): its active window and the window with the keyboard
+  // focus (0 for none). False if it fails. Keys sent while there is no focus
+  // window go to the active window as WM_SYSKEYDOWN, which no app takes as a
+  // paste (W7).
+  virtual bool ForegroundFocus(uintptr_t* active, uintptr_t* focus) = 0;
   // The RID of the integrity level, 0 if it cannot be read.
   virtual uint32_t OwnIntegrity() = 0;
   virtual uint32_t TargetIntegrity(uintptr_t window) = 0;
   // Ctrl, Shift, Alt or Win is held down right now.
   virtual bool ModifiersDown() = 0;
-  virtual void SendPaste() = 0;
+  // Kusunga's own clipboard watcher reads the change the flow made now, as
+  // WM_CLIPBOARDUPDATE would have it do once the flow returns. True if there
+  // was a change for it to read.
+  virtual bool ReadClipboardChange() = 0;
+  // No window has the clipboard open: OpenClipboard succeeds (it is closed
+  // again at once). [error] gets the Windows error when it fails.
+  virtual bool ClipboardFree(uint32_t* error) = 0;
+  // The scan code of the key that makes [vk] (MapVirtualKeyW,
+  // MAPVK_VK_TO_VSC); 0 if there is none.
+  virtual uint16_t ScanCode(uint32_t vk) = 0;
+  // SendInput: how many of the [count] events went in. [error] gets the
+  // Windows error when fewer did.
+  virtual int SendKeys(const KeyEvent* keys, int count, uint32_t* error) = 0;
   virtual void Sleep(int ms) = 0;
   virtual int NowMs() = 0;
 };
@@ -501,7 +535,11 @@ inline PasteResult RunPaste(PastePlatform& p, const std::string& text,
   }
 
   const auto ready = [&] {
-    return p.Foreground() == target && p.HasKeyboardFocus(target);
+    if (p.Foreground() != target) return false;
+    uintptr_t active = 0;
+    uintptr_t focus = 0;
+    return p.ForegroundFocus(&active, &focus) && active == target &&
+           focus != 0;
   };
   if (!WaitUntil(p, kFocusTimeoutMs, ready)) return PasteResult::kFocusTimeout;
 
@@ -511,7 +549,9 @@ inline PasteResult RunPaste(PastePlatform& p, const std::string& text,
     return PasteResult::kCopyOnly;
   }
   if (!ready()) return PasteResult::kFocusTimeout;
-  p.SendPaste();
+  const std::vector<KeyEvent> keys = PasteKeys(0, 0);
+  uint32_t error = 0;
+  p.SendKeys(keys.data(), static_cast<int>(keys.size()), &error);
   return PasteResult::kPasted;
 }
 

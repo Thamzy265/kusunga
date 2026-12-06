@@ -234,34 +234,52 @@ void main() {
     );
     expect('kusunga::RunPaste('.allMatches(src).length, 1);
     // Activate only activates: it never hides, moves or restores the picker.
+    // It tells the flow whether Windows took the call (for the paste trace).
     final activate = _squash(
-      _body(src, 'void Activate(uintptr_t window) override'),
+      _body(src, 'bool Activate(uintptr_t window) override'),
     );
     expect(activate, contains('::SetForegroundWindow(hwnd);'));
+    expect(
+      activate,
+      contains('const BOOL accepted = ::SetForegroundWindow(hwnd);'),
+    );
+    expect(activate, contains('return accepted != FALSE;'));
     for (final call in ['bridge_', 'window_', 'SW_HIDE', 'SetWindowPos']) {
       expect(activate, isNot(contains(call)), reason: 'Activate uses $call');
     }
-    // The focus check: the window is the active window of the foreground
-    // thread (GetGUIThreadInfo with idThread 0), and that thread has a focus
-    // window. Never the thread GetWindowThreadProcessId names: for a console
-    // window in the Windows Console Host that is the console's client (cmd,
-    // PowerShell), which has no input queue, so a paste into a classic
-    // console never saw the focus (reviewer M1; FakeDesktop's rule 6).
+    // The focus check reads the foreground thread (GetGUIThreadInfo with
+    // idThread 0): its active window and the window with the keyboard focus,
+    // as they are. The flow compares them with the window it waits for
+    // (picker_policy.h, LookAtFocus). Never the thread
+    // GetWindowThreadProcessId names: for a console window in the Windows
+    // Console Host that is the console's client (cmd, PowerShell), which has
+    // no input queue, so a paste into a classic console never saw the focus
+    // (reviewer M1; FakeDesktop's rule 6).
     final focus = _squash(
-      _body(src, 'bool HasKeyboardFocus(uintptr_t window) override'),
+      _body(
+        src,
+        'bool ForegroundFocus(uintptr_t* active, uintptr_t* focus) override',
+      ),
     );
     _expectInOrder(
-      'HasKeyboardFocus',
+      'ForegroundFocus',
       focus,
       'info.cbSize = static_cast<DWORD>(sizeof(info));',
       'if (!::GetGUIThreadInfo(0, &info)) return false;',
     );
     expect(
       focus,
-      contains('return info.hwndActive == hwnd && info.hwndFocus != nullptr;'),
+      contains('*active = reinterpret_cast<uintptr_t>(info.hwndActive);'),
+    );
+    expect(
+      focus,
+      contains('*focus = reinterpret_cast<uintptr_t>(info.hwndFocus);'),
     );
     expect(focus, isNot(contains('GetWindowThreadProcessId')));
     expect('GetGUIThreadInfo('.allMatches(src).length, 1);
+    // The old yes/no check is gone: the flow needs the focus window itself,
+    // to see it move (W7, a focus that comes back to the frame first).
+    expect(src, isNot(contains('HasKeyboardFocus')));
     // "In front" is GetForegroundWindow, nothing else.
     expect(
       _squash(_body(src, 'uintptr_t Foreground() override')),

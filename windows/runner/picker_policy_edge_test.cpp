@@ -45,7 +45,10 @@ class Fake : public PastePlatform {
   }
   void HidePicker() override { log.push_back("hide"); }
   bool IsUsableTarget(uintptr_t) override { return usable; }
-  void Activate(uintptr_t) override { log.push_back("activate"); }
+  bool Activate(uintptr_t) override {
+    log.push_back("activate");
+    return true;
+  }
   uintptr_t Foreground() override {
     calls++;
     if (steal_after_calls >= 0 && calls > steal_after_calls) {
@@ -57,15 +60,27 @@ class Fake : public PastePlatform {
     }
     return foreground;
   }
-  // The focus comes back with the activation here (picker_policy_test.cpp's
-  // FakeDesktop tests a late focus, W7).
-  bool HasKeyboardFocus(uintptr_t) override { return true; }
+  // The focus comes back with the activation here, on the window itself
+  // (picker_policy_test.cpp's FakeDesktop tests a late focus, W7). It reads
+  // the foreground Foreground() last worked out, so the calls Foreground()
+  // counts stay the flow's own.
+  bool ForegroundFocus(uintptr_t* active, uintptr_t* focus) override {
+    *active = foreground;
+    *focus = foreground;
+    return true;
+  }
   uint32_t OwnIntegrity() override { return own; }
   uint32_t TargetIntegrity(uintptr_t) override { return target; }
   bool ModifiersDown() override {
     return modifiers_until_ms >= 0 && now < modifiers_until_ms;
   }
-  void SendPaste() override { log.push_back("send@" + std::to_string(now)); }
+  bool ReadClipboardChange() override { return false; }
+  bool ClipboardFree(uint32_t*) override { return true; }
+  uint16_t ScanCode(uint32_t) override { return 0; }
+  int SendKeys(const KeyEvent*, int count, uint32_t*) override {
+    log.push_back("send@" + std::to_string(now));
+    return count;
+  }
   void Sleep(int ms) override { now += ms; }
   int NowMs() override { return now; }
   bool Sent() const {

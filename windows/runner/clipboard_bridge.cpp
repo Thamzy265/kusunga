@@ -435,6 +435,14 @@ void ClipboardBridge::FlushDartBlocking() {
   }
 }
 
+bool ClipboardBridge::ReadChangeNow() {
+  if (!listening_) return false;
+  const uint32_t sequence = ::GetClipboardSequenceNumber();
+  if (!kusunga::IsNewCopy(last_sequence_, sequence)) return false;
+  OnClipboardUpdate();
+  return true;
+}
+
 std::optional<LRESULT> ClipboardBridge::HandleMessage(UINT message,
                                                       WPARAM wparam,
                                                       LPARAM) {

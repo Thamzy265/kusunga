@@ -95,36 +95,54 @@ class Desk : public PastePlatform {
     Settle();
     return (w == kNotepad && !Gone()) || w == kOther;
   }
-  void Activate(uintptr_t w) override {
+  bool Activate(uintptr_t w) override {
     log.push_back("activate");
     Settle();
-    if (w == kNotepad && Gone()) return;  // SetForegroundWindow fails
-    if (queue_ == w) return;
+    if (w == kNotepad && Gone()) return false;  // SetForegroundWindow fails
+    if (queue_ == w) return true;
     const bool allowed = !refuse_all && (queue_ == kPicker || queue_ == 0 ||
                                          !foreign_refused);
     if (!allowed) {
       flashes++;
-      return;
+      return false;
     }
     queue_ = w;
     fg_ = 0;
     pend_ = w;
     pend_at_ = now + act_ms;
     if (picker_active_ && deact_at_ < 0) deact_at_ = now + deact_ms;
+    return true;
   }
   uintptr_t Foreground() override {
     Settle();
     return fg_;
   }
-  bool HasKeyboardFocus(uintptr_t w) override {
+  // GetGUIThreadInfo for the foreground thread: the window in front and, once
+  // its focus is back, the same window as the focus window.
+  bool ForegroundFocus(uintptr_t* active, uintptr_t* focus) override {
     Settle();
-    if (stale_notepad_focus && w == kNotepad && !Gone()) return true;
-    return Focus(w);
+    if (stale_notepad_focus && !Gone()) {
+      *active = kNotepad;
+      *focus = kNotepad;
+      return true;
+    }
+    *active = fg_;
+    *focus = fg_ != 0 && Focus(fg_) ? fg_ : 0;
+    return true;
+  }
+  // Tests only: [w] is the active window and there is a focus window.
+  bool HasKeyboardFocus(uintptr_t w) {
+    uintptr_t active = 0;
+    uintptr_t focus = 0;
+    return ForegroundFocus(&active, &focus) && active == w && focus != 0;
   }
   uint32_t OwnIntegrity() override { return kMediumRid; }
   uint32_t TargetIntegrity(uintptr_t) override { return kMediumRid; }
   bool ModifiersDown() override { return mods_until >= 0 && now < mods_until; }
-  void SendPaste() override {
+  bool ReadClipboardChange() override { return false; }
+  bool ClipboardFree(uint32_t*) override { return true; }
+  uint16_t ScanCode(uint32_t) override { return 0; }
+  int SendKeys(const KeyEvent*, int count, uint32_t*) override {
     Settle();
     sends++;
     log.push_back("send");
@@ -133,6 +151,7 @@ class Desk : public PastePlatform {
     } else {
       keys_lost = true;
     }
+    return count;
   }
   void Sleep(int ms) override { now += ms; }
   int NowMs() override { return now; }

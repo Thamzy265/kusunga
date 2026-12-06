@@ -14,6 +14,8 @@
 #include "clipboard_policy.h"
 #include "picker_policy.h"
 
+class ClipboardBridge;
+
 // Connects the picker to Dart: the global shortcut (RegisterHotKey), the
 // window shapes and the paste flow. The rules (keys, placement, focus and
 // administrator checks) are in picker_policy.h and tested without Windows.
@@ -51,6 +53,11 @@ class PickerBridge {
   // Called by the paste flow to hide the picker.
   void HidePickerForPaste();
 
+  // The clipboard watcher, which the paste flow asks to read the pick before
+  // it sends Ctrl+V (W7). Set once both bridges exist; the watcher outlives
+  // this bridge.
+  void SetClipboardWatcher(ClipboardBridge* watcher) { watcher_ = watcher; }
+
  private:
   enum class Mode { kNormal, kPicker, kToast };
 
@@ -82,6 +89,7 @@ class PickerBridge {
 
   HWND window_;
   kusunga::OwnClipboardChanges* own_;
+  ClipboardBridge* watcher_ = nullptr;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
 
   Mode mode_ = Mode::kNormal;

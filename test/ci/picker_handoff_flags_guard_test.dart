@@ -143,7 +143,7 @@ void main() {
     // calls, in the same order, and nothing that hides or moves a window.
     final close = _squash(_body(src, 'void PickerBridge::ClosePicker('));
     final paste = _squash(
-      _body(src, 'void Activate(uintptr_t window) override'),
+      _body(src, 'bool Activate(uintptr_t window) override'),
     );
     for (final body in [close, paste]) {
       final restore = body.indexOf(

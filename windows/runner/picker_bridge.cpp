@@ -122,12 +122,14 @@ class WinRestorePlatform : public kusunga::RestorePlatform {
 class WinPastePlatform : public kusunga::PastePlatform {
  public:
   WinPastePlatform(PickerBridge* bridge, HWND window, UINT format_own,
-                   kusunga::OwnClipboardChanges* own, bool skip_history)
+                   kusunga::OwnClipboardChanges* own, bool skip_history,
+                   ClipboardBridge* watcher)
       : bridge_(bridge),
         window_(window),
         format_own_(format_own),
         own_(own),
-        skip_history_(skip_history) {}
+        skip_history_(skip_history),
+        watcher_(watcher) {}
 
   bool WriteClipboard(const std::string& text) override {
     // A snippet (skip history, PM decision D1) records the change it makes,
@@ -144,28 +146,31 @@ class WinPastePlatform : public kusunga::PastePlatform {
     return !kusunga::IsShellWindowClass(ClassNameOf(hwnd));
   }
 
-  void Activate(uintptr_t window) override {
+  bool Activate(uintptr_t window) override {
     HWND hwnd = reinterpret_cast<HWND>(window);
     if (::IsIconic(hwnd)) ::ShowWindow(hwnd, SW_RESTORE);
-    ::SetForegroundWindow(hwnd);
+    const BOOL accepted = ::SetForegroundWindow(hwnd);
+    return accepted != FALSE;
   }
 
   uintptr_t Foreground() override {
     return reinterpret_cast<uintptr_t>(::GetForegroundWindow());
   }
 
-  // The window is the foreground thread's active window, and that thread has
-  // a window with the keyboard focus (W7). GetGUIThreadInfo is asked about
-  // the foreground thread (idThread 0), whose input queue gets the keys, not
-  // about the thread GetWindowThreadProcessId names: for a console window in
-  // the Windows Console Host, that is the console's client (cmd, PowerShell),
-  // which has no input queue (reviewer M1).
-  bool HasKeyboardFocus(uintptr_t window) override {
-    HWND hwnd = reinterpret_cast<HWND>(window);
+  // The foreground thread's active window and the window with its keyboard
+  // focus (W7); the flow compares them with the window it waits for.
+  // GetGUIThreadInfo is asked about the foreground thread (idThread 0), whose
+  // input queue gets the keys, not about the thread GetWindowThreadProcessId
+  // names: for a console window in the Windows Console Host, that is the
+  // console's client (cmd, PowerShell), which has no input queue (reviewer
+  // M1).
+  bool ForegroundFocus(uintptr_t* active, uintptr_t* focus) override {
     GUITHREADINFO info{};
     info.cbSize = static_cast<DWORD>(sizeof(info));
     if (!::GetGUIThreadInfo(0, &info)) return false;
-    return info.hwndActive == hwnd && info.hwndFocus != nullptr;
+    *active = reinterpret_cast<uintptr_t>(info.hwndActive);
+    *focus = reinterpret_cast<uintptr_t>(info.hwndFocus);
+    return true;
   }
 
   uint32_t OwnIntegrity() override { return IntegrityOf(::GetCurrentProcess()); }
@@ -190,16 +195,46 @@ class WinPastePlatform : public kusunga::PastePlatform {
     return false;
   }
 
-  void SendPaste() override {
-    INPUT inputs[4] = {};
-    for (auto& input : inputs) input.type = INPUT_KEYBOARD;
-    inputs[0].ki.wVk = VK_CONTROL;
-    inputs[1].ki.wVk = 'V';
-    inputs[2].ki.wVk = 'V';
-    inputs[2].ki.dwFlags = KEYEVENTF_KEYUP;
-    inputs[3].ki.wVk = VK_CONTROL;
-    inputs[3].ki.dwFlags = KEYEVENTF_KEYUP;
-    ::SendInput(4, inputs, sizeof(INPUT));
+  // Kusunga's own watcher (ClipboardBridge) reads the pick now, so it is not
+  // the one holding the clipboard open when the app pastes (W7).
+  bool ReadClipboardChange() override {
+    return watcher_ != nullptr && watcher_->ReadChangeNow();
+  }
+
+  // OpenClipboard fails while another window has the clipboard open. It is
+  // closed again at once: nothing is read or changed, so no
+  // WM_CLIPBOARDUPDATE follows.
+  bool ClipboardFree(uint32_t* error) override {
+    if (!::OpenClipboard(window_)) {
+      *error = ::GetLastError();
+      return false;
+    }
+    ::CloseClipboard();
+    return true;
+  }
+
+  // The physical key that makes [vk] in Kusunga's keyboard layout.
+  uint16_t ScanCode(uint32_t vk) override {
+    return static_cast<uint16_t>(::MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
+  }
+
+  // Each key goes in with its virtual key, which is what apps read, and its
+  // scan code, for apps that read that too (a real key press carries both).
+  // Never KEYEVENTF_SCANCODE: Windows would then ignore the virtual key.
+  int SendKeys(const kusunga::KeyEvent* keys, int count,
+               uint32_t* error) override {
+    std::vector<INPUT> inputs(static_cast<size_t>(count));
+    for (int i = 0; i < count; i++) {
+      INPUT& input = inputs[static_cast<size_t>(i)];
+      input.type = INPUT_KEYBOARD;
+      input.ki.wVk = static_cast<WORD>(keys[i].vk);
+      input.ki.wScan = keys[i].scan;
+      input.ki.dwFlags = keys[i].up ? KEYEVENTF_KEYUP : 0;
+    }
+    const UINT sent = ::SendInput(static_cast<UINT>(count), inputs.data(),
+                                  sizeof(INPUT));
+    if (sent < static_cast<UINT>(count)) *error = ::GetLastError();
+    return static_cast<int>(sent);
   }
 
   void Sleep(int ms) override { ::Sleep(static_cast<DWORD>(ms)); }
@@ -211,6 +246,7 @@ class WinPastePlatform : public kusunga::PastePlatform {
   UINT format_own_;
   kusunga::OwnClipboardChanges* own_;
   bool skip_history_;
+  ClipboardBridge* watcher_;
 };
 
 PickerBridge::PickerBridge(flutter::BinaryMessenger* messenger, HWND window,
@@ -593,7 +629,8 @@ void PickerBridge::HideToast() {
 std::string PickerBridge::RunPasteFlow(const std::string& text, bool post,
                                        bool skip_history) {
   pasting_ = true;
-  WinPastePlatform platform(this, window_, format_own_, own_, skip_history);
+  WinPastePlatform platform(this, window_, format_own_, own_, skip_history,
+                            watcher_);
   const kusunga::PasteResult result = kusunga::RunPaste(
       platform, text, reinterpret_cast<uintptr_t>(target_), post);
   target_ = nullptr;

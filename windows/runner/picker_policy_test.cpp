@@ -43,9 +43,10 @@ class FakePlatform : public PastePlatform {
   }
   void HidePicker() override { log.push_back("hide"); }
   bool IsUsableTarget(uintptr_t) override { return target_usable; }
-  void Activate(uintptr_t) override {
+  bool Activate(uintptr_t) override {
     log.push_back("activate");
     activated_at = now;
+    return true;
   }
   uintptr_t Foreground() override {
     if (activated_at >= 0 && front_after_ms >= 0 &&
@@ -55,15 +56,25 @@ class FakePlatform : public PastePlatform {
     if (steal_at_ms >= 0 && now >= steal_at_ms) foreground = 300;
     return foreground;
   }
-  // The focus comes back with the activation here (FakeDesktop tests a late
-  // focus, W7).
-  bool HasKeyboardFocus(uintptr_t) override { return true; }
+  // The focus comes back with the activation here, on the window itself
+  // (FakeDesktop tests a late focus, W7).
+  bool ForegroundFocus(uintptr_t* active, uintptr_t* focus) override {
+    *active = foreground;
+    *focus = foreground;
+    return true;
+  }
   uint32_t OwnIntegrity() override { return own_level; }
   uint32_t TargetIntegrity(uintptr_t) override { return target_level; }
   bool ModifiersDown() override {
     return modifiers_until_ms >= 0 && now < modifiers_until_ms;
   }
-  void SendPaste() override { log.push_back("send@" + std::to_string(now)); }
+  bool ReadClipboardChange() override { return false; }
+  bool ClipboardFree(uint32_t*) override { return true; }
+  uint16_t ScanCode(uint32_t) override { return 0; }
+  int SendKeys(const KeyEvent*, int count, uint32_t*) override {
+    log.push_back("send@" + std::to_string(now));
+    return count;
+  }
   void Sleep(int ms) override { now += ms; }
   int NowMs() override { return now; }
 
@@ -254,6 +265,7 @@ class FakeDesktop : public PastePlatform {
     front_ = kPicker;
     focus_at_ = now;
     pending_ = 0;
+    activated_ = 0;
   }
 
   bool WriteClipboard(const std::string& text) override {
@@ -289,35 +301,42 @@ class FakeDesktop : public PastePlatform {
   bool IsUsableTarget(uintptr_t window) override {
     return window == kNotepad || window == kOther;
   }
-  void Activate(uintptr_t window) override {
+  bool Activate(uintptr_t window) override {
     log.push_back("activate");
     Settle();
-    if (queue_ == window) return;  // in front already, or about to be
+    activated_ = window;
+    if (queue_ == window) return true;  // in front already, or about to be
     const bool allowed =
         !refuse_all && (queue_ == kPicker || queue_ == 0 || !background_refused);
     if (!allowed) {
       flashes++;
       log.push_back("flash");
-      return;
+      return false;
     }
     HandTo(window);
+    return true;
   }
   uintptr_t Foreground() override {
     Settle();
     return front_;
   }
-  // The bridge's check (rule 6): [window] is the active window of the queue
-  // GetGUIThreadInfo reads, and that queue has a focus window.
-  bool HasKeyboardFocus(uintptr_t window) override {
+  // The bridge's call (rule 6): GetGUIThreadInfo for the foreground thread.
+  // With kOwnerThread, for the thread GetWindowThreadProcessId names for the
+  // window last activated, as the check from 9f52d58 to reviewer M1 asked.
+  bool ForegroundFocus(uintptr_t* active, uintptr_t* focus) override {
     uint32_t thread = 0;
     if (focus_lookup == FocusLookup::kOwnerThread) {
-      thread = WindowThread(window);
+      thread = WindowThread(activated_);
       if (thread == 0) return false;
     }
+    return GuiThreadInfo(thread, active, focus);
+  }
+  // Tests only: [window] is the active window of the queue ForegroundFocus
+  // reads, and that queue has a focus window.
+  bool HasKeyboardFocus(uintptr_t window) {
     uintptr_t active = 0;
     uintptr_t focus = 0;
-    if (!GuiThreadInfo(thread, &active, &focus)) return false;
-    return active == window && focus != 0;
+    return ForegroundFocus(&active, &focus) && active == window && focus != 0;
   }
   // Rule 6: GetWindowThreadProcessId.
   uint32_t WindowThread(uintptr_t window) const {
@@ -346,7 +365,10 @@ class FakeDesktop : public PastePlatform {
   bool ModifiersDown() override {
     return modifiers_until_ms >= 0 && now < modifiers_until_ms;
   }
-  void SendPaste() override {
+  bool ReadClipboardChange() override { return false; }
+  bool ClipboardFree(uint32_t*) override { return true; }
+  uint16_t ScanCode(uint32_t) override { return 0; }
+  int SendKeys(const KeyEvent*, int count, uint32_t*) override {
     Settle();
     log.push_back("send");
     if (front_ != 0 && Focused()) {
@@ -354,6 +376,7 @@ class FakeDesktop : public PastePlatform {
     } else {
       keys_lost = true;  // rule 4
     }
+    return count;
   }
   void Sleep(int ms) override { now += ms; }
   int NowMs() override { return now; }
@@ -363,8 +386,16 @@ class FakeDesktop : public PastePlatform {
       if (l == what) return true;
     return false;
   }
+  // Tests only: Ctrl+V with the scan codes this desktop gives.
+  int SendCtrlV() {
+    const std::vector<KeyEvent> keys =
+        PasteKeys(ScanCode(kVkControl), ScanCode(kVkV));
+    uint32_t error = 0;
+    return SendKeys(keys.data(), static_cast<int>(keys.size()), &error);
+  }
 
  private:
+  uintptr_t activated_ = 0;    // the window Activate was last called for
   uintptr_t queue_ = kPicker;  // whose input queue is the foreground queue
   uintptr_t front_ = kPicker;  // what GetForegroundWindow returns
   int focus_at_ = 0;           // when the window in front has its focus back
@@ -437,6 +468,14 @@ class FakeDesktop : public PastePlatform {
   }
 };
 
+// Ctrl+V as RunPaste sent it up to 6f3ddae: virtual keys only, and what
+// SendInput answered was not looked at.
+void SendCtrlVUnchecked(PastePlatform& p) {
+  const std::vector<KeyEvent> keys = PasteKeys(0, 0);
+  uint32_t error = 0;
+  p.SendKeys(keys.data(), static_cast<int>(keys.size()), &error);
+}
+
 // RunPaste as it was from 7893346 (W5) to c56c36b: the picker was hidden
 // before the window that had been in front was activated. Kept to show that
 // FakeDesktop sees W7.
@@ -463,7 +502,7 @@ PasteResult OldOrderPaste(PastePlatform& p, const std::string& text,
     return PasteResult::kCopyOnly;
   }
   if (p.Foreground() != target) return PasteResult::kFocusTimeout;
-  p.SendPaste();
+  SendCtrlVUnchecked(p);
   return PasteResult::kPasted;
 }
 
@@ -966,11 +1005,11 @@ int main() {
     g.Activate(D::kNotepad);
     g.Sleep(g.activation_ms);
     CHECK(g.Foreground() == D::kNotepad && !g.HasKeyboardFocus(D::kNotepad));
-    g.SendPaste();
+    g.SendCtrlV();
     CHECK(g.keys_lost && g.pasted_into == 0);
     g.Sleep(8);
     CHECK(g.HasKeyboardFocus(D::kNotepad));
-    g.SendPaste();
+    g.SendCtrlV();
     CHECK(g.pasted_into == D::kNotepad);
   }
   {
