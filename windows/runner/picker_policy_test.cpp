@@ -448,12 +448,13 @@ class FakeDesktop : public PastePlatform {
            now < modifier_pressed_until;
   }
   // Rule 9: the watcher reads the change now; the message that follows finds
-  // it read.
+  // it read. A snippet's change it skips without opening the clipboard, so
+  // it says it read nothing (reviewer C1).
   bool ReadClipboardChange() override {
     if (!change_unread_) return false;
     log.push_back("watcher");
     change_unread_ = false;
-    return true;
+    return !snippet;
   }
   bool ClipboardFree(uint32_t* error) override {
     if (!ClipboardOpenElsewhere()) return true;
@@ -2190,6 +2191,21 @@ int main() {
               "pasteTraceWatcher 0", "pasteTraceClipboard 0",
               "pasteTraceFocusState 0", "pasteTraceSent 4",
               "pasteTraceResult 0", "pasteTraceEnd 200"}));
+    // Reviewer C1: a snippet's change the watcher skips without opening the
+    // clipboard, so the trace says -1, not a time.
+    D snippet;
+    snippet.snippet = true;
+    trace.clear();
+    CHECK(RunPaste(snippet, "x", D::kNotepad, true, &trace) ==
+          PasteResult::kPasted);
+    CHECK(SameTrace(
+        trace, {"pasteTraceWrite 0", "pasteTraceActivate 1", "pasteTraceHide 0",
+                "pasteTraceLevel 0", "pasteTraceFront 20", "pasteTraceFocus 20",
+                "pasteTraceFocusMoves 0", "pasteTraceSteady 120",
+                "pasteTraceFocusOnFrame 1", "pasteTraceModifiers 0",
+                "pasteTraceWatcher -1", "pasteTraceClipboard 0",
+                "pasteTraceFocusState 0", "pasteTraceSent 4",
+                "pasteTraceResult 0", "pasteTraceEnd 120"}));
   }
   {
     // Reviewer C4: a pick that pasted writes 16 to 18 trace lines: 16, one
