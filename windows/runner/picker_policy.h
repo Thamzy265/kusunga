@@ -621,6 +621,9 @@ enum class FocusState {
   // Only from the check right before sending: ready, but with another focus
   // window than the one that held still.
   kMoved = 5,
+  // Only from the wait for the focus to hold still: a focus window at the
+  // last look, but none held still by the time-out (reviewer C2).
+  kNeverHeld = 6,
 };
 
 // One look: the target is in front (GetForegroundWindow) and is the active
@@ -790,7 +793,12 @@ inline PasteResult RunPaste(PastePlatform& p, const std::string& text,
   AddStep(trace, TraceStep::kFocusMoves, watch.moves);
   AddStep(trace, TraceStep::kSteady, watch.steady_ms);
   if (!steady) {
-    AddStep(trace, TraceStep::kFocusState, static_cast<int>(watch.last));
+    // Ready at the last look is not why it timed out: no focus window held
+    // still (reviewer C2).
+    const FocusState why = watch.last == FocusState::kReady
+                               ? FocusState::kNeverHeld
+                               : watch.last;
+    AddStep(trace, TraceStep::kFocusState, static_cast<int>(why));
     return answer(PasteResult::kFocusTimeout);
   }
   AddStep(trace, TraceStep::kFocusOnFrame, watch.focus == target ? 1 : 0);

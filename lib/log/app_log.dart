@@ -141,7 +141,8 @@ enum LogCode {
   // still open. pasteTraceClipboardError: Windows' error from OpenClipboard.
   // pasteTraceFocusState: the last look (0 ready, 1 not in front, 2 no thread
   // info, 3 another window active, 4 no focus window, 5 another focus
-  // window). pasteTraceSent: key events Windows took, of 4.
+  // window), or 6: a focus window, but none held still in time.
+  // pasteTraceSent: key events Windows took, of 4.
   // pasteTraceSendError: Windows' error when it took fewer. pasteTraceResult:
   // 0 pasted, 2 focus timeout, 3 target gone, 4 administrator window, 5 copy
   // only, 6 failed. pasteTraceEnd: the answer was ready.

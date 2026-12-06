@@ -318,7 +318,8 @@ int main() {
     CHECK(RunPaste(p, "x", kTarget, true, &tr) == PasteResult::kFocusTimeout);
     CHECK(!p.Sent() && p.now == kFocusTimeoutMs + kFocusSettleMs);
     CHECK(Flat(tr)[TraceStep::kFocusMoves] > 0);
-    CHECK(Flat(tr)[TraceStep::kFocusState] == static_cast<int>(FocusState::kReady));
+    CHECK(Flat(tr)[TraceStep::kFocusState] ==
+          static_cast<int>(FocusState::kNeverHeld));
   }
   for (int period : {101, 110, 150, 1000}) {
     Fake p;

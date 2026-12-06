@@ -270,6 +270,10 @@ class FakeDesktop : public PastePlatform {
   // Rule 7: times (absolute ms, from inclusive, to exclusive) when Notepad's
   // focus is gone for a moment.
   std::vector<std::pair<int, int>> focus_gaps;
+  // Rule 7: for a XAML island or a UWP frame, the focus moves between the
+  // frame and the window inside it every this many ms, for ever (0: it
+  // settles inside after frame_focus_ms).
+  int focus_flip_ms = 0;
   // Rule 7: the app reads the keys this long after they are sent.
   int key_read_ms = 0;
   int activation_ms = 15;       // rule 3
@@ -643,6 +647,10 @@ class FakeDesktop : public PastePlatform {
   // 7: for a while the frame itself.
   uintptr_t FocusWindow() const {
     if (HasInnerFocus()) {
+      if (focus_flip_ms > 0 && focus_at_ >= 0 && now >= focus_at_) {
+        return ((now - focus_at_) / focus_flip_ms) % 2 == 0 ? kNotepad
+                                                            : kNotepadInner;
+      }
       return now < focus_at_ + frame_focus_ms ? kNotepad : kNotepadInner;
     }
     return front_;
@@ -731,6 +739,21 @@ std::vector<std::string> TraceLines(const std::vector<TraceEntry>& trace) {
                     std::to_string(entry.value));
   }
   return lines;
+}
+
+// The trace's lines are [want]; prints each line that is not.
+bool SameTrace(const std::vector<TraceEntry>& trace,
+               const std::vector<std::string>& want) {
+  const std::vector<std::string> got = TraceLines(trace);
+  for (size_t i = 0; i < got.size() || i < want.size(); i++) {
+    const std::string g = i < got.size() ? got[i] : "(none)";
+    const std::string w = i < want.size() ? want[i] : "(none)";
+    if (g != w) {
+      std::printf("  trace line %zu: \"%s\", want \"%s\"\n", i, g.c_str(),
+                  w.c_str());
+    }
+  }
+  return got == want;
 }
 
 // Every way a trace must look, whatever the flow did: each step at most once,
@@ -2049,6 +2072,7 @@ int main() {
     CHECK(static_cast<int>(FocusState::kOtherActive) == 3);
     CHECK(static_cast<int>(FocusState::kNoFocus) == 4);
     CHECK(static_cast<int>(FocusState::kMoved) == 5);
+    CHECK(static_cast<int>(FocusState::kNeverHeld) == 6);
   }
   {
     // A good pick into Windows 11 Notepad (a XAML island, its focus on the
@@ -2067,6 +2091,24 @@ int main() {
               "pasteTraceWatcher 0", "pasteTraceClipboard 0",
               "pasteTraceFocusState 0", "pasteTraceSent 4",
               "pasteTraceResult 0", "pasteTraceEnd 150"}));
+    // Reviewer C2: a focus that is there at every look but never holds still
+    // (Windows 11 Notepad's focus moving between its frame and the window
+    // inside it every 50 ms). The wait ends at 600 ms with the last look
+    // ready, and the trace said pasteTraceFocusState 0 next to a focus
+    // time-out; it says 6, never held.
+    D restless_ready;
+    restless_ready.notepad_kind = D::Kind::kXamlIsland;
+    restless_ready.focus_flip_ms = 50;
+    trace.clear();
+    CHECK(RunPaste(restless_ready, "x", D::kNotepad, true, &trace) ==
+          PasteResult::kFocusTimeout);
+    CHECK(!restless_ready.Did("send"));
+    CHECK(SameTrace(
+        trace, {"pasteTraceWrite 0", "pasteTraceActivate 1", "pasteTraceHide 0",
+                "pasteTraceLevel 0", "pasteTraceFront 20", "pasteTraceFocus 20",
+                "pasteTraceFocusMoves 11", "pasteTraceSteady -1",
+                "pasteTraceFocusState 6", "pasteTraceResult 2",
+                "pasteTraceEnd 600"}));
     // A plain window, Ctrl still held for 80 ms after the focus held still.
     D held;
     held.modifiers_until_ms = 200;
