@@ -423,6 +423,88 @@ inline std::vector<KeyEvent> KeysToRelease(const std::vector<KeyEvent>& keys,
   return owed;
 }
 
+// ---- The paste trace (W7, third round) ----
+//
+// What one paste did, step by step, for Kusunga's log (lib/log/app_log.dart,
+// debug builds): a step and one number each, never text, a window handle or
+// an app. Times are milliseconds from the start of the flow unless a step
+// says otherwise; -1 is "never" or "not at all". A step appears at most once,
+// in this order; the result and the time are always last.
+enum class TraceStep {
+  kWrite,           // ms the clipboard write took; -1 it failed
+  kActivate,        // 1 SetForegroundWindow was taken, 0 refused, -1 no target
+  kHide,            // the picker was hidden
+  kLevel,           // 0 send, 1 an administrator window, 2 level unknown
+  kFront,           // the target was first in front
+  kFocus,           // it was first ready: active, with a focus window
+  kFocusMoves,      // times its focus window changed or went before it held
+  kSteady,          // the same focus window had held for kFocusSettleMs
+  kFocusOnFrame,    // 1 the focus that held is the target itself, 0 inside it
+  kModifiers,       // ms waited for the modifiers; -1 still down at the end
+  kWatcher,         // ms Kusunga's watcher took to read the pick; -1 nothing
+  kClipboard,       // ms waited for a free clipboard; -1 still open at the end
+  kClipboardError,  // Windows' error when OpenClipboard last failed
+  kFocusState,      // the last look at the focus (FocusState)
+  kSent,            // key events SendInput took, of 4
+  kSendError,       // Windows' error when it took fewer
+  kResult,          // the answer (PasteResult, as its number)
+  kEnd,             // the answer was ready
+};
+
+// The log codes (lib/log/app_log.dart, LogCode).
+inline const char* TraceStepName(TraceStep step) {
+  switch (step) {
+    case TraceStep::kWrite:
+      return "pasteTraceWrite";
+    case TraceStep::kActivate:
+      return "pasteTraceActivate";
+    case TraceStep::kHide:
+      return "pasteTraceHide";
+    case TraceStep::kLevel:
+      return "pasteTraceLevel";
+    case TraceStep::kFront:
+      return "pasteTraceFront";
+    case TraceStep::kFocus:
+      return "pasteTraceFocus";
+    case TraceStep::kFocusMoves:
+      return "pasteTraceFocusMoves";
+    case TraceStep::kSteady:
+      return "pasteTraceSteady";
+    case TraceStep::kFocusOnFrame:
+      return "pasteTraceFocusOnFrame";
+    case TraceStep::kModifiers:
+      return "pasteTraceModifiers";
+    case TraceStep::kWatcher:
+      return "pasteTraceWatcher";
+    case TraceStep::kClipboard:
+      return "pasteTraceClipboard";
+    case TraceStep::kClipboardError:
+      return "pasteTraceClipboardError";
+    case TraceStep::kFocusState:
+      return "pasteTraceFocusState";
+    case TraceStep::kSent:
+      return "pasteTraceSent";
+    case TraceStep::kSendError:
+      return "pasteTraceSendError";
+    case TraceStep::kResult:
+      return "pasteTraceResult";
+    case TraceStep::kEnd:
+      break;
+  }
+  return "pasteTraceEnd";
+}
+
+struct TraceEntry {
+  TraceStep step;
+  int value;
+};
+
+// Adds a step to [trace], if there is one.
+inline void AddStep(std::vector<TraceEntry>* trace, TraceStep step,
+                    int value) {
+  if (trace != nullptr) trace->push_back({step, value});
+}
+
 // ---- The paste flow ----
 
 // What the flow needs from Windows. Window handles are plain numbers here.
@@ -528,13 +610,17 @@ bool WaitUntil(PastePlatform& p, int limit_ms, Condition condition) {
   }
 }
 
-// What one look at the target's keyboard focus found.
+// What one look at the target's keyboard focus found. The numbers are what
+// the paste trace logs.
 enum class FocusState {
-  kReady,         // in front and active, with a focus window
-  kNotInFront,    // GetForegroundWindow names another window, or none
-  kNoThreadInfo,  // GetGUIThreadInfo failed
-  kOtherActive,   // the foreground thread's active window is another one
-  kNoFocus,       // no focus window
+  kReady = 0,         // in front and active, with a focus window
+  kNotInFront = 1,    // GetForegroundWindow names another window, or none
+  kNoThreadInfo = 2,  // GetGUIThreadInfo failed
+  kOtherActive = 3,   // the foreground thread's active window is another one
+  kNoFocus = 4,       // no focus window
+  // Only from the check right before sending: ready, but with another focus
+  // window than the one that held still.
+  kMoved = 5,
 };
 
 // One look: the target is in front (GetForegroundWindow) and is the active
@@ -554,9 +640,15 @@ inline FocusState LookAtFocus(PastePlatform& p, uintptr_t target,
 }
 
 // How the focus wait went.
+// How the focus wait went. The times are for the paste trace, in ms from the
+// [from] WaitForSteadyFocus is given; -1 never.
 struct FocusWatch {
-  bool seen = false;    // a look found the target ready at least once
   uintptr_t focus = 0;  // the focus window that held still
+  int front_ms = -1;    // the target was first in front
+  int seen_ms = -1;     // it was first ready
+  int steady_ms = -1;   // its focus window had held still
+  int moves = 0;        // the focus window changed or went before it held
+  FocusState last = FocusState::kNotInFront;  // the last look
 };
 
 // Waits for the target to be ready (LookAtFocus) within kFocusTimeoutMs, and
@@ -564,30 +656,36 @@ struct FocusWatch {
 // (W7, third round). A look that finds no focus, or another focus window,
 // starts the hold again. False if the target was not ready in time, or did
 // not hold still by kFocusTimeoutMs + kFocusSettleMs.
-inline bool WaitForSteadyFocus(PastePlatform& p, uintptr_t target,
+inline bool WaitForSteadyFocus(PastePlatform& p, uintptr_t target, int from,
                                FocusWatch* watch) {
   const int start = p.NowMs();
   uintptr_t held = 0;
   int held_since = 0;
   for (;;) {
     uintptr_t focus = 0;
-    const FocusState state = LookAtFocus(p, target, &focus);
+    watch->last = LookAtFocus(p, target, &focus);
     const int now = p.NowMs();
-    if (state == FocusState::kReady) {
-      watch->seen = true;
+    if (watch->front_ms < 0 && watch->last != FocusState::kNotInFront) {
+      watch->front_ms = Elapsed(from, now);
+    }
+    if (watch->last == FocusState::kReady) {
+      if (watch->seen_ms < 0) watch->seen_ms = Elapsed(from, now);
       if (focus != held) {
+        if (held != 0) watch->moves++;
         held = focus;
         held_since = now;
       }
       if (Elapsed(held_since, now) >= kFocusSettleMs) {
         watch->focus = held;
+        watch->steady_ms = Elapsed(from, now);
         return true;
       }
-    } else {
+    } else if (held != 0) {
+      watch->moves++;
       held = 0;
     }
-    const int limit =
-        watch->seen ? kFocusTimeoutMs + kFocusSettleMs : kFocusTimeoutMs;
+    const int limit = watch->seen_ms >= 0 ? kFocusTimeoutMs + kFocusSettleMs
+                                          : kFocusTimeoutMs;
     if (Elapsed(start, now) >= limit) return false;
     p.Sleep(kPollMs);
   }
@@ -647,54 +745,102 @@ inline bool WaitForSteadyFocus(PastePlatform& p, uintptr_t target,
 // Ctrl+V that did not go in was "pasted" with no toast, and a Ctrl that went
 // down and not up stayed down. The keys carry their scan codes, as a real
 // keyboard's do, for apps that read them.
+//
+// With [trace], each step is added to it as it happens (TraceStep): numbers
+// only, the same flow with or without it.
 inline PasteResult RunPaste(PastePlatform& p, const std::string& text,
-                            uintptr_t target, bool post) {
+                            uintptr_t target, bool post,
+                            std::vector<TraceEntry>* trace = nullptr) {
+  const int start = p.NowMs();
+  const auto answer = [&](PasteResult result) {
+    AddStep(trace, TraceStep::kResult, static_cast<int>(result));
+    AddStep(trace, TraceStep::kEnd, Elapsed(start, p.NowMs()));
+    return result;
+  };
   const bool written = p.WriteClipboard(text);
+  AddStep(trace, TraceStep::kWrite, written ? Elapsed(start, p.NowMs()) : -1);
   const bool has_target = written && target != 0 && p.IsUsableTarget(target);
-  if (has_target) p.Activate(target);
+  int activated = -1;
+  if (has_target) activated = p.Activate(target) ? 1 : 0;
+  AddStep(trace, TraceStep::kActivate, activated);
   p.HidePicker();
-  if (!written) return PasteResult::kFailed;
-  if (!has_target) return PasteResult::kTargetGone;
-  if (!post) return PasteResult::kCopyOnly;
+  AddStep(trace, TraceStep::kHide, Elapsed(start, p.NowMs()));
+  if (!written) return answer(PasteResult::kFailed);
+  if (!has_target) return answer(PasteResult::kTargetGone);
+  if (!post) return answer(PasteResult::kCopyOnly);
 
-  switch (DecideSend(p.OwnIntegrity(), p.TargetIntegrity(target))) {
+  const SendDecision level =
+      DecideSend(p.OwnIntegrity(), p.TargetIntegrity(target));
+  AddStep(trace, TraceStep::kLevel,
+          level == SendDecision::kSend       ? 0
+          : level == SendDecision::kElevated ? 1
+                                             : 2);
+  switch (level) {
     case SendDecision::kElevated:
-      return PasteResult::kTargetElevated;
+      return answer(PasteResult::kTargetElevated);
     case SendDecision::kUnknown:
-      return PasteResult::kCopyOnly;
+      return answer(PasteResult::kCopyOnly);
     case SendDecision::kSend:
       break;
   }
 
   FocusWatch watch;
-  if (!WaitForSteadyFocus(p, target, &watch)) return PasteResult::kFocusTimeout;
+  const bool steady = WaitForSteadyFocus(p, target, start, &watch);
+  AddStep(trace, TraceStep::kFront, watch.front_ms);
+  AddStep(trace, TraceStep::kFocus, watch.seen_ms);
+  AddStep(trace, TraceStep::kFocusMoves, watch.moves);
+  AddStep(trace, TraceStep::kSteady, watch.steady_ms);
+  if (!steady) {
+    AddStep(trace, TraceStep::kFocusState, static_cast<int>(watch.last));
+    return answer(PasteResult::kFocusTimeout);
+  }
+  AddStep(trace, TraceStep::kFocusOnFrame, watch.focus == target ? 1 : 0);
 
   // A modifier still down after 300 ms: the app would see Ctrl+Shift+V, so no
   // keys are sent. The text stays on the clipboard (lead decision).
+  const int modifiers_from = p.NowMs();
   if (!WaitUntil(p, kModifierTimeoutMs, [&] { return !p.ModifiersDown(); })) {
-    return PasteResult::kCopyOnly;
+    AddStep(trace, TraceStep::kModifiers, -1);
+    return answer(PasteResult::kCopyOnly);
   }
+  AddStep(trace, TraceStep::kModifiers, Elapsed(modifiers_from, p.NowMs()));
   // Kusunga's watcher reads the pick now; then no window may have the
   // clipboard open. Still open after 200 ms: the app could not paste, so no
   // keys are sent.
-  p.ReadClipboardChange();
+  const int watcher_from = p.NowMs();
+  const bool read = p.ReadClipboardChange();
+  AddStep(trace, TraceStep::kWatcher,
+          read ? Elapsed(watcher_from, p.NowMs()) : -1);
+  const int clipboard_from = p.NowMs();
   uint32_t clipboard_error = 0;
-  if (!WaitUntil(p, kClipboardTimeoutMs,
-                 [&] { return p.ClipboardFree(&clipboard_error); })) {
-    return PasteResult::kCopyOnly;
+  const bool free = WaitUntil(p, kClipboardTimeoutMs, [&] {
+    return p.ClipboardFree(&clipboard_error);
+  });
+  AddStep(trace, TraceStep::kClipboard,
+          free ? Elapsed(clipboard_from, p.NowMs()) : -1);
+  if (clipboard_error != 0) {
+    AddStep(trace, TraceStep::kClipboardError,
+            static_cast<int>(clipboard_error));
   }
+  if (!free) return answer(PasteResult::kCopyOnly);
+
   uintptr_t focus = 0;
-  if (LookAtFocus(p, target, &focus) != FocusState::kReady ||
-      focus != watch.focus) {
-    return PasteResult::kFocusTimeout;
+  FocusState state = LookAtFocus(p, target, &focus);
+  if (state == FocusState::kReady && focus != watch.focus) {
+    state = FocusState::kMoved;
   }
+  AddStep(trace, TraceStep::kFocusState, static_cast<int>(state));
+  if (state != FocusState::kReady) return answer(PasteResult::kFocusTimeout);
+
   const std::vector<KeyEvent> keys =
       PasteKeys(p.ScanCode(kVkControl), p.ScanCode(kVkV));
   const int count = static_cast<int>(keys.size());
   uint32_t error = 0;
   const int inserted =
       std::max(0, std::min(count, p.SendKeys(keys.data(), count, &error)));
+  AddStep(trace, TraceStep::kSent, inserted);
   if (inserted < count) {
+    AddStep(trace, TraceStep::kSendError, static_cast<int>(error));
     const std::vector<KeyEvent> owed = KeysToRelease(keys, inserted);
     if (!owed.empty()) {
       uint32_t release_error = 0;
@@ -703,7 +849,7 @@ inline PasteResult RunPaste(PastePlatform& p, const std::string& text,
   }
   // Ctrl down and V down went in: the app has its Ctrl+V. Fewer: no paste,
   // the text stays on the clipboard and the "Copied" toast shows.
-  return inserted >= 2 ? PasteResult::kPasted : PasteResult::kCopyOnly;
+  return answer(inserted >= 2 ? PasteResult::kPasted : PasteResult::kCopyOnly);
 }
 
 }  // namespace kusunga

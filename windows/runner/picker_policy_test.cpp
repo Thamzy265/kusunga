@@ -723,6 +723,31 @@ PasteResult OneLookPaste(PastePlatform& p, const std::string& text,
   return PasteResult::kPasted;
 }
 
+// The paste trace as the log file shows it after the time: "code number".
+std::vector<std::string> TraceLines(const std::vector<TraceEntry>& trace) {
+  std::vector<std::string> lines;
+  for (const TraceEntry& entry : trace) {
+    lines.push_back(std::string(TraceStepName(entry.step)) + " " +
+                    std::to_string(entry.value));
+  }
+  return lines;
+}
+
+// Every way a trace must look, whatever the flow did: each step at most once,
+// in the flow's order, ending with the result and the time it took.
+bool WellFormed(const std::vector<TraceEntry>& trace, PasteResult result) {
+  if (trace.size() < 5) return false;
+  for (size_t i = 1; i < trace.size(); i++) {
+    const int step = static_cast<int>(trace[i].step);
+    if (step <= static_cast<int>(trace[i - 1].step)) return false;
+  }
+  const TraceEntry& last = trace[trace.size() - 1];
+  const TraceEntry& before = trace[trace.size() - 2];
+  return before.step == TraceStep::kResult &&
+         before.value == static_cast<int>(result) &&
+         last.step == TraceStep::kEnd && last.value >= 0;
+}
+
 // Esc as ClosePicker did it before the E1 fix: the picker is put away
 // (LeavePicker), then the window the user was in is activated. Kept to show
 // that FakeDesktop sees E1.
@@ -1983,6 +2008,269 @@ int main() {
     CHECK(RunPaste(hung, "x", D::kNotepad, true) ==
           PasteResult::kFocusTimeout);
     for (const D* r : {&copy, &admin, &hung}) CHECK(!r->Did("watcher"));
+  }
+
+  // ---- W7, third round: the paste trace ----
+  {
+    // The step names are Dart's log codes (lib/log/app_log.dart).
+    const std::vector<std::pair<TraceStep, std::string>> names = {
+        {TraceStep::kWrite, "pasteTraceWrite"},
+        {TraceStep::kActivate, "pasteTraceActivate"},
+        {TraceStep::kHide, "pasteTraceHide"},
+        {TraceStep::kLevel, "pasteTraceLevel"},
+        {TraceStep::kFront, "pasteTraceFront"},
+        {TraceStep::kFocus, "pasteTraceFocus"},
+        {TraceStep::kFocusMoves, "pasteTraceFocusMoves"},
+        {TraceStep::kSteady, "pasteTraceSteady"},
+        {TraceStep::kFocusOnFrame, "pasteTraceFocusOnFrame"},
+        {TraceStep::kFocusState, "pasteTraceFocusState"},
+        {TraceStep::kModifiers, "pasteTraceModifiers"},
+        {TraceStep::kWatcher, "pasteTraceWatcher"},
+        {TraceStep::kClipboard, "pasteTraceClipboard"},
+        {TraceStep::kClipboardError, "pasteTraceClipboardError"},
+        {TraceStep::kSent, "pasteTraceSent"},
+        {TraceStep::kSendError, "pasteTraceSendError"},
+        {TraceStep::kResult, "pasteTraceResult"},
+        {TraceStep::kEnd, "pasteTraceEnd"},
+    };
+    for (const auto& [step, name] : names) {
+      CHECK(std::string(TraceStepName(step)) == name);
+    }
+    // The numbers the result and the focus state are logged as.
+    CHECK(static_cast<int>(PasteResult::kPasted) == 0);
+    CHECK(static_cast<int>(PasteResult::kFocusTimeout) == 2);
+    CHECK(static_cast<int>(PasteResult::kTargetGone) == 3);
+    CHECK(static_cast<int>(PasteResult::kTargetElevated) == 4);
+    CHECK(static_cast<int>(PasteResult::kCopyOnly) == 5);
+    CHECK(static_cast<int>(PasteResult::kFailed) == 6);
+    CHECK(static_cast<int>(FocusState::kReady) == 0);
+    CHECK(static_cast<int>(FocusState::kNotInFront) == 1);
+    CHECK(static_cast<int>(FocusState::kNoThreadInfo) == 2);
+    CHECK(static_cast<int>(FocusState::kOtherActive) == 3);
+    CHECK(static_cast<int>(FocusState::kNoFocus) == 4);
+    CHECK(static_cast<int>(FocusState::kMoved) == 5);
+  }
+  {
+    // A good pick into Windows 11 Notepad (a XAML island, its focus on the
+    // frame for 30 ms): every step, as the log shows it.
+    D d;
+    d.notepad_kind = D::Kind::kXamlIsland;
+    d.frame_focus_ms = 30;
+    std::vector<TraceEntry> trace;
+    CHECK(RunPaste(d, "x", D::kNotepad, true, &trace) == PasteResult::kPasted);
+    CHECK(TraceLines(trace) ==
+          (std::vector<std::string>{
+              "pasteTraceWrite 0", "pasteTraceActivate 1", "pasteTraceHide 0",
+              "pasteTraceLevel 0", "pasteTraceFront 20", "pasteTraceFocus 20",
+              "pasteTraceFocusMoves 1", "pasteTraceSteady 150",
+              "pasteTraceFocusOnFrame 0", "pasteTraceModifiers 0",
+              "pasteTraceWatcher 0", "pasteTraceClipboard 0",
+              "pasteTraceFocusState 0", "pasteTraceSent 4",
+              "pasteTraceResult 0", "pasteTraceEnd 150"}));
+    // A plain window, Ctrl still held for 80 ms after the focus held still.
+    D held;
+    held.modifiers_until_ms = 200;
+    trace.clear();
+    CHECK(RunPaste(held, "x", D::kNotepad, true, &trace) ==
+          PasteResult::kPasted);
+    CHECK(TraceLines(trace) ==
+          (std::vector<std::string>{
+              "pasteTraceWrite 0", "pasteTraceActivate 1", "pasteTraceHide 0",
+              "pasteTraceLevel 0", "pasteTraceFront 20", "pasteTraceFocus 20",
+              "pasteTraceFocusMoves 0", "pasteTraceSteady 120",
+              "pasteTraceFocusOnFrame 1", "pasteTraceModifiers 80",
+              "pasteTraceWatcher 0", "pasteTraceClipboard 0",
+              "pasteTraceFocusState 0", "pasteTraceSent 4",
+              "pasteTraceResult 0", "pasteTraceEnd 200"}));
+  }
+  {
+    // Failed picks, each with the step that says why.
+    std::vector<TraceEntry> trace;
+    // A focus that never holds still: seen at 20 ms, gone 12 times, none at
+    // the last look; the "Copied" toast.
+    D restless;
+    for (int t = 50; t < 5000; t += 50) {
+      restless.focus_gaps.push_back({t - 2, t + 3});
+    }
+    CHECK(RunPaste(restless, "x", D::kNotepad, true, &trace) ==
+          PasteResult::kFocusTimeout);
+    CHECK(TraceLines(trace) ==
+          (std::vector<std::string>{
+              "pasteTraceWrite 0", "pasteTraceActivate 1", "pasteTraceHide 0",
+              "pasteTraceLevel 0", "pasteTraceFront 20", "pasteTraceFocus 20",
+              "pasteTraceFocusMoves 12", "pasteTraceSteady -1",
+              "pasteTraceFocusState 4", "pasteTraceResult 2",
+              "pasteTraceEnd 600"}));
+    // Never in front (a hung app).
+    D hung;
+    hung.notepad_activates = false;
+    trace.clear();
+    CHECK(RunPaste(hung, "x", D::kNotepad, true, &trace) ==
+          PasteResult::kFocusTimeout);
+    CHECK(TraceLines(trace) ==
+          (std::vector<std::string>{
+              "pasteTraceWrite 0", "pasteTraceActivate 1", "pasteTraceHide 0",
+              "pasteTraceLevel 0", "pasteTraceFront -1", "pasteTraceFocus -1",
+              "pasteTraceFocusMoves 0", "pasteTraceSteady -1",
+              "pasteTraceFocusState 1", "pasteTraceResult 2",
+              "pasteTraceEnd 500"}));
+    // The focus moved inside after it held still on the frame.
+    D moved;
+    moved.notepad_kind = D::Kind::kXamlIsland;
+    moved.frame_focus_ms = 150;
+    moved.modifiers_until_ms = 200;
+    trace.clear();
+    CHECK(RunPaste(moved, "x", D::kNotepad, true, &trace) ==
+          PasteResult::kFocusTimeout);
+    CHECK(TraceLines(trace) ==
+          (std::vector<std::string>{
+              "pasteTraceWrite 0", "pasteTraceActivate 1", "pasteTraceHide 0",
+              "pasteTraceLevel 0", "pasteTraceFront 20", "pasteTraceFocus 20",
+              "pasteTraceFocusMoves 0", "pasteTraceSteady 120",
+              "pasteTraceFocusOnFrame 1", "pasteTraceModifiers 80",
+              "pasteTraceWatcher 0", "pasteTraceClipboard 0",
+              "pasteTraceFocusState 5", "pasteTraceResult 2",
+              "pasteTraceEnd 200"}));
+    // Another window kept the clipboard open: copy only, with its error.
+    D clipboard;
+    clipboard.other_holds_from = 0;
+    clipboard.other_holds_until = INT32_MAX;
+    trace.clear();
+    CHECK(RunPaste(clipboard, "x", D::kNotepad, true, &trace) ==
+          PasteResult::kCopyOnly);
+    CHECK(TraceLines(trace) ==
+          (std::vector<std::string>{
+              "pasteTraceWrite 0", "pasteTraceActivate 1", "pasteTraceHide 0",
+              "pasteTraceLevel 0", "pasteTraceFront 20", "pasteTraceFocus 20",
+              "pasteTraceFocusMoves 0", "pasteTraceSteady 120",
+              "pasteTraceFocusOnFrame 1", "pasteTraceModifiers 0",
+              "pasteTraceWatcher 0", "pasteTraceClipboard -1",
+              "pasteTraceClipboardError 5", "pasteTraceResult 5",
+              "pasteTraceEnd 320"}));
+    // Windows took none of the keys: copy only, with its error.
+    D blocked;
+    blocked.insert_limits = {0};
+    trace.clear();
+    CHECK(RunPaste(blocked, "x", D::kNotepad, true, &trace) ==
+          PasteResult::kCopyOnly);
+    CHECK(TraceLines(trace) ==
+          (std::vector<std::string>{
+              "pasteTraceWrite 0", "pasteTraceActivate 1", "pasteTraceHide 0",
+              "pasteTraceLevel 0", "pasteTraceFront 20", "pasteTraceFocus 20",
+              "pasteTraceFocusMoves 0", "pasteTraceSteady 120",
+              "pasteTraceFocusOnFrame 1", "pasteTraceModifiers 0",
+              "pasteTraceWatcher 0", "pasteTraceClipboard 0",
+              "pasteTraceFocusState 0", "pasteTraceSent 0",
+              "pasteTraceSendError 5", "pasteTraceResult 5",
+              "pasteTraceEnd 120"}));
+    // Ctrl held for ever.
+    D ctrl;
+    ctrl.modifiers_until_ms = INT32_MAX;
+    trace.clear();
+    CHECK(RunPaste(ctrl, "x", D::kNotepad, true, &trace) ==
+          PasteResult::kCopyOnly);
+    CHECK(TraceLines(trace) ==
+          (std::vector<std::string>{
+              "pasteTraceWrite 0", "pasteTraceActivate 1", "pasteTraceHide 0",
+              "pasteTraceLevel 0", "pasteTraceFront 20", "pasteTraceFocus 20",
+              "pasteTraceFocusMoves 0", "pasteTraceSteady 120",
+              "pasteTraceFocusOnFrame 1", "pasteTraceModifiers -1",
+              "pasteTraceResult 5", "pasteTraceEnd 420"}));
+  }
+  {
+    // The answers that come before any wait (reviewers L2 and L3), and the
+    // ones with nothing to hand the focus to.
+    std::vector<TraceEntry> trace;
+    D copy;
+    CHECK(RunPaste(copy, "x", D::kNotepad, false, &trace) ==
+          PasteResult::kCopyOnly);
+    CHECK(TraceLines(trace) ==
+          (std::vector<std::string>{"pasteTraceWrite 0", "pasteTraceActivate 1",
+                                    "pasteTraceHide 0", "pasteTraceResult 5",
+                                    "pasteTraceEnd 0"}));
+    D admin;
+    admin.notepad_level = kHighRid;
+    trace.clear();
+    CHECK(RunPaste(admin, "x", D::kNotepad, true, &trace) ==
+          PasteResult::kTargetElevated);
+    CHECK(TraceLines(trace) ==
+          (std::vector<std::string>{"pasteTraceWrite 0", "pasteTraceActivate 1",
+                                    "pasteTraceHide 0", "pasteTraceLevel 1",
+                                    "pasteTraceResult 4", "pasteTraceEnd 0"}));
+    D unknown;
+    unknown.notepad_level = 0;
+    trace.clear();
+    CHECK(RunPaste(unknown, "x", D::kNotepad, true, &trace) ==
+          PasteResult::kCopyOnly);
+    CHECK(TraceLines(trace) ==
+          (std::vector<std::string>{"pasteTraceWrite 0", "pasteTraceActivate 1",
+                                    "pasteTraceHide 0", "pasteTraceLevel 2",
+                                    "pasteTraceResult 5", "pasteTraceEnd 0"}));
+    D none;
+    trace.clear();
+    CHECK(RunPaste(none, "x", 0, true, &trace) == PasteResult::kTargetGone);
+    CHECK(TraceLines(trace) ==
+          (std::vector<std::string>{"pasteTraceWrite 0",
+                                    "pasteTraceActivate -1", "pasteTraceHide 0",
+                                    "pasteTraceResult 3", "pasteTraceEnd 0"}));
+    D refused;
+    refused.refuse_all = true;
+    trace.clear();
+    RunPaste(refused, "x", D::kNotepad, true, &trace);
+    CHECK(trace.size() > 1 && trace[1].step == TraceStep::kActivate &&
+          trace[1].value == 0);
+    D failed;
+    failed.write_ok = false;
+    trace.clear();
+    CHECK(RunPaste(failed, "x", D::kNotepad, true, &trace) ==
+          PasteResult::kFailed);
+    CHECK(TraceLines(trace) ==
+          (std::vector<std::string>{"pasteTraceWrite -1",
+                                    "pasteTraceActivate -1", "pasteTraceHide 0",
+                                    "pasteTraceResult 6", "pasteTraceEnd 0"}));
+  }
+  {
+    // Every desktop of the sweeps above: the trace is well formed, and the
+    // flow does the same with it as without it.
+    int cases = 0;
+    for (D::Kind kind : {D::Kind::kPlain, D::Kind::kXamlIsland,
+                         D::Kind::kConsole}) {
+      for (int frame : {0, 30}) {
+        for (int ms : {0, 15, 250, 505}) {
+          for (int held : {-1, 150, 100000}) {
+            for (int limit : {-1, 0, 1, 2}) {
+              for (int clipboard_until : {-1, 300, 100000}) {
+                const auto set = [&](D& d) {
+                  d.notepad_kind = kind;
+                  d.frame_focus_ms = frame;
+                  d.activation_ms = ms;
+                  d.modifiers_until_ms = held;
+                  if (limit >= 0) d.insert_limits = {limit};
+                  if (clipboard_until >= 0) {
+                    d.other_holds_from = 0;
+                    d.other_holds_until = clipboard_until;
+                  }
+                };
+                D traced;
+                set(traced);
+                std::vector<TraceEntry> trace;
+                const PasteResult r =
+                    RunPaste(traced, "x", D::kNotepad, true, &trace);
+                CHECK(WellFormed(trace, r));
+                CHECK(!trace.empty() && trace.back().value == traced.now);
+                D plain;
+                set(plain);
+                CHECK(RunPaste(plain, "x", D::kNotepad, true) == r);
+                CHECK(plain.log == traced.log && plain.now == traced.now);
+                CHECK(plain.pasted_into == traced.pasted_into);
+                cases++;
+              }
+            }
+          }
+        }
+      }
+    }
+    CHECK(cases == 3 * 2 * 4 * 3 * 4 * 3);
   }
 
   // ---- E1: Esc gives the focus back to the window that was in front ----
