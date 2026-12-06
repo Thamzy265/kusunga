@@ -624,6 +624,9 @@ enum class FocusState {
   // Only from the wait for the focus to hold still: a focus window at the
   // last look, but none held still by the time-out (reviewer C2).
   kNeverHeld = 6,
+  // Only from the check right before sending: ready, but a modifier key is
+  // down again (reviewer R2).
+  kModifierDown = 7,
 };
 
 // One look: the target is in front (GetForegroundWindow) and is the active
@@ -704,8 +707,10 @@ inline bool WaitForSteadyFocus(PastePlatform& p, uintptr_t target, int from,
 // keys are released (up to 300 ms more, otherwise copy only), Kusunga's own
 // clipboard watcher has read the pick, and no window has the clipboard open
 // (up to 200 ms more, otherwise copy only). Right before sending the window
-// must still be in front with the same focus window. Never sends into our own
-// window or into any window that is not in front.
+// must still be in front with the same focus window, and no modifier key may
+// be down: one pressed since the wait (Alt, Shift) would make the app read
+// Ctrl+Alt+V or Ctrl+Shift+V, so that is copy only too (reviewer R2). Never
+// sends into our own window or into any window that is not in front.
 //
 // Why the window is activated before the picker hides (W7): hiding the active
 // window makes Windows activate another window of its own choosing (SW_HIDE),
@@ -836,7 +841,13 @@ inline PasteResult RunPaste(PastePlatform& p, const std::string& text,
   if (state == FocusState::kReady && focus != watch.focus) {
     state = FocusState::kMoved;
   }
+  if (state == FocusState::kReady && p.ModifiersDown()) {
+    state = FocusState::kModifierDown;
+  }
   AddStep(trace, TraceStep::kFocusState, static_cast<int>(state));
+  if (state == FocusState::kModifierDown) {
+    return answer(PasteResult::kCopyOnly);
+  }
   if (state != FocusState::kReady) return answer(PasteResult::kFocusTimeout);
 
   const std::vector<KeyEvent> keys =

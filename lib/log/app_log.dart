@@ -25,9 +25,10 @@ enum LogCode {
   hotkeyRegisterFailed,
   pasteFocusTimeout,
   pastePermissionMissing,
-  // Copy-only for another reason: paste mode, a key still held, an unreadable
-  // integrity level, or no key that types "v"; on Windows also a clipboard
-  // another window kept open, or a Ctrl+V Windows did not take in full.
+  // Copy-only for another reason: paste mode, a key still held (on Windows
+  // also one pressed again right before Ctrl+V), an unreadable integrity
+  // level, or no key that types "v"; on Windows also a clipboard another
+  // window kept open, or a Ctrl+V Windows did not take in full.
   pasteCopyOnly,
   // Permission state (detail: 1 post, 2 accessibility trusted, 4 listen) at
   // start-up and before each paste, and a debug-build forced post.
@@ -141,7 +142,8 @@ enum LogCode {
   // still open. pasteTraceClipboardError: Windows' error from OpenClipboard.
   // pasteTraceFocusState: the last look (0 ready, 1 not in front, 2 no thread
   // info, 3 another window active, 4 no focus window, 5 another focus
-  // window), or 6: a focus window, but none held still in time.
+  // window), or 6: a focus window, but none held still in time, or 7: a
+  // modifier key down again right before sending (copy only).
   // pasteTraceSent: key events Windows took, of 4.
   // pasteTraceSendError: Windows' error when it took fewer. pasteTraceResult:
   // 0 pasted, 2 focus timeout, 3 target gone, 4 administrator window, 5 copy

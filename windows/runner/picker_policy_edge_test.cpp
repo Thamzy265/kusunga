@@ -34,6 +34,8 @@ class Fake : public PastePlatform {
   int calls = 0;
   int gone_at = -1;             // the window is destroyed at this time
   int modifiers_until_ms = -1;
+  // Alt or Shift pressed, and held, from this time on (reviewer R2).
+  int modifier_pressed_at = -1;
   // NowMs is GetTickCount64's low 31 bits in picker_bridge.cpp, which wrap to
   // 0 every 24.8 days. The clock starts this far along.
   uint32_t clock_offset = 0;
@@ -85,7 +87,8 @@ class Fake : public PastePlatform {
   uint32_t OwnIntegrity() override { return own; }
   uint32_t TargetIntegrity(uintptr_t) override { return target; }
   bool ModifiersDown() override {
-    return modifiers_until_ms >= 0 && now < modifiers_until_ms;
+    return (modifiers_until_ms >= 0 && now < modifiers_until_ms) ||
+           (modifier_pressed_at >= 0 && now >= modifier_pressed_at);
   }
   bool ReadClipboardChange() override {
     log.push_back("read");
@@ -112,6 +115,7 @@ class Fake : public PastePlatform {
       steal_after_calls = -1;
       gone_at = -1;
       modifiers_until_ms = -1;
+      modifier_pressed_at = -1;
     }
   }
   int NowMs() override {
@@ -275,6 +279,31 @@ int main() {
     p.steal_after_calls = 13;  // the 14th look is the one before sending
     CHECK(RunPaste(p, "x", 200, true) == PasteResult::kFocusTimeout);
     CHECK(!p.Sent() && p.now == 200);
+  }
+
+  // ---- reviewer R2: Alt or Shift pressed after the modifier wait ----
+  // The keys are up at the wait (120 ms); the clipboard is free at 200 ms,
+  // and the last look before sending checks the keys again. Down by then:
+  // copy only, no keys, pasteTraceFocusState 7. Pressed after it: too late
+  // to matter.
+  for (int at : {121, 150, 199, 200, 201}) {
+    Fake p;
+    p.clipboard_busy_until = 200;
+    p.modifier_pressed_at = at;
+    std::vector<TraceEntry> trace;
+    const PasteResult r = RunPaste(p, "x", 200, true, &trace);
+    int state = -1;
+    for (const TraceEntry& e : trace) {
+      if (e.step == TraceStep::kFocusState) state = e.value;
+    }
+    if (at <= 200) {
+      CHECK(r == PasteResult::kCopyOnly);
+      CHECK(!p.Sent() && p.now == 200);
+      CHECK(state == 7);
+    } else {
+      CHECK(r == PasteResult::kPasted);
+      CHECK(p.SentAt() == 200 && state == 0);
+    }
   }
 
   // ---- administrator checks never send, whatever the timing ----

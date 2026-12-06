@@ -514,11 +514,24 @@ int main() {
     CHECK(p.reads == 1);
     CHECK(p.read_index >= 0);
     for (const auto& snd : p.sends) CHECK(snd.index > p.read_index);
-    // The read comes after every modifier poll, before every clipboard poll.
+    // The read comes after every modifier poll of the wait, before every
+    // clipboard poll. The last look checks the keys once more (reviewer R2):
+    // at most one modifier poll after the read, after every clipboard poll
+    // and before any key.
+    int last_free = -1;
     for (int i = 0; i < static_cast<int>(p.log.size()); i++) {
-      if (p.log[i] == "mods") CHECK(i < p.read_index);
+      if (p.log[i] == "free") last_free = i;
+    }
+    int mods_after_read = 0;
+    for (int i = 0; i < static_cast<int>(p.log.size()); i++) {
+      if (p.log[i] == "mods" && i > p.read_index) {
+        mods_after_read++;
+        CHECK(i > last_free);
+        for (const auto& snd : p.sends) CHECK(i < snd.index);
+      }
       if (p.log[i] == "free") CHECK(i > p.read_index);
     }
+    CHECK(mods_after_read <= 1);
     CHECK(p.hide_index > 0 && p.log[p.hide_index - 1] == "activate");
     CHECK(p.first_look_index > p.hide_index);
     CHECK(p.log[0] == "write");

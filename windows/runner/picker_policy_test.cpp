@@ -278,6 +278,11 @@ class FakeDesktop : public PastePlatform {
   int key_read_ms = 0;
   int activation_ms = 15;       // rule 3
   int modifiers_until_ms = -1;  // Ctrl still held until then (Ctrl+number)
+  // Rule 10: the user holds Alt or Shift from, until (absolute ms). Ctrl+V
+  // sent then reaches the app as Ctrl+Alt+V or Ctrl+Shift+V: no paste
+  // (reviewer R2).
+  int modifier_pressed_from = -1;
+  int modifier_pressed_until = -1;
   // Rule 8: SendInput takes at most this many events, one number per call
   // in turn (none left: all of them), and gives this error for the rest.
   std::vector<int> insert_limits;
@@ -311,6 +316,7 @@ class FakeDesktop : public PastePlatform {
   bool keys_on_frame = false;       // ... or only the frame (rule 7)
   bool keys_ignored = false;        // ... or had no scan codes (rule 8)
   bool clipboard_busy = false;      // ... or met a clipboard open (rule 9)
+  bool keys_with_modifier = false;  // ... or went with Alt or Shift (rule 10)
   bool history_on_screen = false;   // Esc put the history window back on screen
   std::string written;
 
@@ -324,6 +330,7 @@ class FakeDesktop : public PastePlatform {
     keys_on_frame = false;
     keys_ignored = false;
     clipboard_busy = false;
+    keys_with_modifier = false;
     change_unread_ = false;
     watcher_from_ = -1;
     watcher_until_ = -1;
@@ -432,7 +439,13 @@ class FakeDesktop : public PastePlatform {
     return window == kNotepad ? notepad_level : kMediumRid;
   }
   bool ModifiersDown() override {
-    return modifiers_until_ms >= 0 && now < modifiers_until_ms;
+    return (modifiers_until_ms >= 0 && now < modifiers_until_ms) ||
+           UserModifier();
+  }
+  // Rule 10: Alt or Shift is down now.
+  bool UserModifier() const {
+    return modifier_pressed_from >= 0 && now >= modifier_pressed_from &&
+           now < modifier_pressed_until;
   }
   // Rule 9: the watcher reads the change now; the message that follows finds
   // it read.
@@ -478,6 +491,7 @@ class FakeDesktop : public PastePlatform {
       if (!key.up && key.vk == kVkV && IsDown(kVkControl)) {
         paste = true;
         with_scan_codes_ = key.scan != 0 && ctrl_scan_ != 0;
+        with_modifier_ = UserModifier();  // rule 10
       }
       if (key.up) {
         down_.erase(std::remove(down_.begin(), down_.end(), key.vk),
@@ -531,6 +545,7 @@ class FakeDesktop : public PastePlatform {
   std::vector<uint32_t> down_;  // rule 8
   uint16_t ctrl_scan_ = 0;
   bool with_scan_codes_ = false;
+  bool with_modifier_ = false;   // rule 10
   bool change_unread_ = false;  // rule 9: the watcher has a change to read
   int watcher_from_ = -1;       // when it holds the clipboard open
   int watcher_until_ = -1;
@@ -559,6 +574,10 @@ class FakeDesktop : public PastePlatform {
     if (HasInnerFocus() && FocusWindow() == front_) {
       keys_lost = true;  // rule 7: the frame does not paste
       keys_on_frame = true;
+      return;
+    }
+    if (with_modifier_) {
+      keys_with_modifier = true;  // rule 10: Ctrl+Alt+V or Ctrl+Shift+V
       return;
     }
     if (needs_scan_codes && !with_scan_codes_) {
@@ -2033,6 +2052,52 @@ int main() {
     for (const D* r : {&copy, &admin, &hung}) CHECK(!r->Did("watcher"));
   }
 
+  // ---- Reviewer R2: Alt or Shift pressed after the modifier wait ----
+  {
+    // Rule 10 itself: Ctrl+V with Shift down does not paste.
+    D rule;
+    rule.modifier_pressed_from = 0;
+    rule.modifier_pressed_until = 1000;
+    rule.Activate(D::kNotepad);
+    rule.Sleep(50);
+    CHECK(rule.SendCtrlV() == 4);
+    rule.Finish();
+    CHECK(rule.pasted_into == 0 && rule.keys_with_modifier);
+    // Shift pressed while the flow waits for the clipboard (free at 200 ms),
+    // after the modifier wait found the keys up at 120 ms. The flow sent
+    // Ctrl+V at 200 ms and said "pasted", with no toast; the last look now
+    // checks the keys again: copy only, the "Copied" toast, and
+    // pasteTraceFocusState 7.
+    D shift;
+    shift.other_holds_from = 0;
+    shift.other_holds_until = 200;
+    shift.modifier_pressed_from = 150;
+    shift.modifier_pressed_until = 400;
+    std::vector<TraceEntry> trace;
+    CHECK(RunPaste(shift, "x", D::kNotepad, true, &trace) ==
+          PasteResult::kCopyOnly);
+    shift.Finish();
+    CHECK(!shift.Did("send") && shift.KeysDown() == 0);
+    CHECK(shift.pasted_into == 0 && !shift.keys_with_modifier);
+    CHECK(SameTrace(
+        trace, {"pasteTraceWrite 0", "pasteTraceActivate 1", "pasteTraceHide 0",
+                "pasteTraceLevel 0", "pasteTraceFront 20", "pasteTraceFocus 20",
+                "pasteTraceFocusMoves 0", "pasteTraceSteady 120",
+                "pasteTraceFocusOnFrame 1", "pasteTraceModifiers 0",
+                "pasteTraceWatcher 0", "pasteTraceClipboard 80",
+                "pasteTraceClipboardError 5", "pasteTraceFocusState 7",
+                "pasteTraceResult 5", "pasteTraceEnd 200"}));
+    // Let go before the last look: pasted, as before.
+    D early;
+    early.other_holds_from = 0;
+    early.other_holds_until = 200;
+    early.modifier_pressed_from = 150;
+    early.modifier_pressed_until = 190;
+    CHECK(RunPaste(early, "x", D::kNotepad, true) == PasteResult::kPasted);
+    early.Finish();
+    CHECK(early.pasted_into == D::kNotepad && !early.keys_with_modifier);
+  }
+
   // ---- W7, third round: the paste trace ----
   {
     // The step names are Dart's log codes (lib/log/app_log.dart).
@@ -2073,6 +2138,7 @@ int main() {
     CHECK(static_cast<int>(FocusState::kNoFocus) == 4);
     CHECK(static_cast<int>(FocusState::kMoved) == 5);
     CHECK(static_cast<int>(FocusState::kNeverHeld) == 6);
+    CHECK(static_cast<int>(FocusState::kModifierDown) == 7);
   }
   {
     // A good pick into Windows 11 Notepad (a XAML island, its focus on the
