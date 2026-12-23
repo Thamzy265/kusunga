@@ -240,3 +240,35 @@ enum HotKeyMapKeys {
     "abcdefghijklmnopqrstuvwxyz".map { String($0) } + (0...9).map { String($0) }
     + (1...12).map { "f\($0)" } + ["space"]
 }
+
+// MARK: - Cmd+W (M1.11)
+
+/// Cmd+W is the standard Close action, so it takes the red button's path. The
+/// picker and the toast are the same window made borderless: AppKit turns the
+/// action off there, which is what stops it from hiding them.
+class CloseMenuTests: XCTestCase {
+  private var closeItem: NSMenuItem? {
+    NSApp.mainMenu?.items.compactMap { $0.submenu }.flatMap { $0.items }
+      .first { $0.action == #selector(NSWindow.performClose(_:)) }
+  }
+
+  func testTheMenuHasCloseOnCommandW() {
+    XCTAssertEqual(closeItem?.keyEquivalent, "w")
+    XCTAssertEqual(closeItem?.keyEquivalentModifierMask, [.command])
+    XCTAssertNil(closeItem?.target, "goes to the front window")
+  }
+
+  func testCloseIsOnForTheHistoryWindowAndOffForThePickerAndToastShape() {
+    let window = MainFlutterWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+      styleMask: [.titled, .closable, .miniaturizable, .resizable],
+      backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    let item = NSMenuItem(
+      title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+
+    XCTAssertTrue(window.validateUserInterfaceItem(item))
+    window.styleMask = [.borderless]
+    XCTAssertFalse(window.validateUserInterfaceItem(item))
+  }
+}
