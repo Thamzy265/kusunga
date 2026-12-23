@@ -66,18 +66,70 @@ std::string ClassNameOf(HWND window) {
   return n > 0 ? std::string(name, static_cast<size_t>(n)) : std::string();
 }
 
+// The Windows calls that put the history window back; kusunga::RunRestore
+// gives their order (W5).
+class WinRestorePlatform : public kusunga::RestorePlatform {
+ public:
+  WinRestorePlatform(HWND window, LONG_PTR ex_style, kusunga::Rect rect)
+      : window_(window), ex_style_(ex_style), rect_(rect) {}
+
+  uintptr_t Style() override {
+    return static_cast<uintptr_t>(::GetWindowLongPtr(window_, GWL_STYLE));
+  }
+
+  void SetStyles(uintptr_t style) override {
+    ::SetWindowLongPtr(window_, GWL_STYLE, static_cast<LONG_PTR>(style));
+    ::SetWindowLongPtr(window_, GWL_EXSTYLE, ex_style_);
+  }
+
+  void MoveToSaved() override {
+    ::SetWindowPos(window_, HWND_NOTOPMOST, rect_.left, rect_.top,
+                   rect_.Width(), rect_.Height(),
+                   SWP_NOACTIVATE | SWP_FRAMECHANGED);
+  }
+
+  void Show(kusunga::RestoreShow show) override {
+    switch (show) {
+      case kusunga::RestoreShow::kHide:
+        ::ShowWindow(window_, SW_HIDE);
+        break;
+      case kusunga::RestoreShow::kMinimizedNoActivate:
+        ::ShowWindow(window_, SW_SHOWMINNOACTIVE);
+        break;
+      case kusunga::RestoreShow::kShowNoActivate:
+        ::ShowWindow(window_, SW_SHOWNOACTIVATE);
+        break;
+      case kusunga::RestoreShow::kShowActivate:
+        ::ShowWindow(window_, SW_SHOW);
+        ::SetForegroundWindow(window_);
+        break;
+      case kusunga::RestoreShow::kShowMaximizedActivate:
+        ::ShowWindow(window_, SW_SHOWMAXIMIZED);
+        ::SetForegroundWindow(window_);
+        break;
+    }
+  }
+
+ private:
+  HWND window_;
+  LONG_PTR ex_style_;
+  kusunga::Rect rect_;
+};
+
 }  // namespace
 
 // What the paste flow needs from Windows.
 class WinPastePlatform : public kusunga::PastePlatform {
  public:
   WinPastePlatform(PickerBridge* bridge, HWND window, UINT format_own,
-                   kusunga::OwnClipboardChanges* own, bool skip_history)
+                   kusunga::OwnClipboardChanges* own, bool skip_history,
+                   ClipboardBridge* watcher)
       : bridge_(bridge),
         window_(window),
         format_own_(format_own),
         own_(own),
-        skip_history_(skip_history) {}
+        skip_history_(skip_history),
+        watcher_(watcher) {}
 
   bool WriteClipboard(const std::string& text) override {
     // A snippet (skip history, PM decision D1) records the change it makes,
@@ -94,14 +146,31 @@ class WinPastePlatform : public kusunga::PastePlatform {
     return !kusunga::IsShellWindowClass(ClassNameOf(hwnd));
   }
 
-  void Activate(uintptr_t window) override {
+  bool Activate(uintptr_t window) override {
     HWND hwnd = reinterpret_cast<HWND>(window);
     if (::IsIconic(hwnd)) ::ShowWindow(hwnd, SW_RESTORE);
-    ::SetForegroundWindow(hwnd);
+    const BOOL accepted = ::SetForegroundWindow(hwnd);
+    return accepted != FALSE;
   }
 
   uintptr_t Foreground() override {
     return reinterpret_cast<uintptr_t>(::GetForegroundWindow());
+  }
+
+  // The foreground thread's active window and the window with its keyboard
+  // focus (W7); the flow compares them with the window it waits for.
+  // GetGUIThreadInfo is asked about the foreground thread (idThread 0), whose
+  // input queue gets the keys, not about the thread GetWindowThreadProcessId
+  // names: for a console window in the Windows Console Host, that is the
+  // console's client (cmd, PowerShell), which has no input queue (reviewer
+  // M1).
+  bool ForegroundFocus(uintptr_t* active, uintptr_t* focus) override {
+    GUITHREADINFO info{};
+    info.cbSize = static_cast<DWORD>(sizeof(info));
+    if (!::GetGUIThreadInfo(0, &info)) return false;
+    *active = reinterpret_cast<uintptr_t>(info.hwndActive);
+    *focus = reinterpret_cast<uintptr_t>(info.hwndFocus);
+    return true;
   }
 
   uint32_t OwnIntegrity() override { return IntegrityOf(::GetCurrentProcess()); }
@@ -126,16 +195,46 @@ class WinPastePlatform : public kusunga::PastePlatform {
     return false;
   }
 
-  void SendPaste() override {
-    INPUT inputs[4] = {};
-    for (auto& input : inputs) input.type = INPUT_KEYBOARD;
-    inputs[0].ki.wVk = VK_CONTROL;
-    inputs[1].ki.wVk = 'V';
-    inputs[2].ki.wVk = 'V';
-    inputs[2].ki.dwFlags = KEYEVENTF_KEYUP;
-    inputs[3].ki.wVk = VK_CONTROL;
-    inputs[3].ki.dwFlags = KEYEVENTF_KEYUP;
-    ::SendInput(4, inputs, sizeof(INPUT));
+  // Kusunga's own watcher (ClipboardBridge) reads the pick now, so it is not
+  // the one holding the clipboard open when the app pastes (W7).
+  bool ReadClipboardChange() override {
+    return watcher_ != nullptr && watcher_->ReadChangeNow();
+  }
+
+  // OpenClipboard fails while another window has the clipboard open. It is
+  // closed again at once: nothing is read or changed, so no
+  // WM_CLIPBOARDUPDATE follows.
+  bool ClipboardFree(uint32_t* error) override {
+    if (!::OpenClipboard(window_)) {
+      *error = ::GetLastError();
+      return false;
+    }
+    ::CloseClipboard();
+    return true;
+  }
+
+  // The physical key that makes [vk] in Kusunga's keyboard layout.
+  uint16_t ScanCode(uint32_t vk) override {
+    return static_cast<uint16_t>(::MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
+  }
+
+  // Each key goes in with its virtual key, which is what apps read, and its
+  // scan code, for apps that read that too (a real key press carries both).
+  // Never KEYEVENTF_SCANCODE: Windows would then ignore the virtual key.
+  int SendKeys(const kusunga::KeyEvent* keys, int count,
+               uint32_t* error) override {
+    std::vector<INPUT> inputs(static_cast<size_t>(count));
+    for (int i = 0; i < count; i++) {
+      INPUT& input = inputs[static_cast<size_t>(i)];
+      input.type = INPUT_KEYBOARD;
+      input.ki.wVk = static_cast<WORD>(keys[i].vk);
+      input.ki.wScan = keys[i].scan;
+      input.ki.dwFlags = keys[i].up ? KEYEVENTF_KEYUP : 0;
+    }
+    const UINT sent = ::SendInput(static_cast<UINT>(count), inputs.data(),
+                                  sizeof(INPUT));
+    if (sent < static_cast<UINT>(count)) *error = ::GetLastError();
+    return static_cast<int>(sent);
   }
 
   void Sleep(int ms) override { ::Sleep(static_cast<DWORD>(ms)); }
@@ -147,6 +246,7 @@ class WinPastePlatform : public kusunga::PastePlatform {
   UINT format_own_;
   kusunga::OwnClipboardChanges* own_;
   bool skip_history_;
+  ClipboardBridge* watcher_;
 };
 
 PickerBridge::PickerBridge(flutter::BinaryMessenger* messenger, HWND window,
@@ -277,12 +377,19 @@ std::optional<LRESULT> PickerBridge::HandleMessage(UINT message, WPARAM wparam,
                                                    LPARAM lparam) {
   switch (message) {
     case WM_GETMINMAXINFO:
-      // The history window has a minimum size (360 x 400); the picker and the
-      // toast are smaller, so while they show there is no minimum.
-      if (mode_ != Mode::kNormal && lparam != 0) {
+      // The history window has a minimum size (360 x 400 points); the picker
+      // and the toast are smaller, so while they show there is no minimum.
+      // On Windows the minimum is set only here, not through nativeapi
+      // (reviewer F2): nativeapi answers this message itself, before this
+      // window procedure sees it, so its minimum would also hold for the
+      // picker and the toast.
+      if (lparam != 0) {
+        const kusunga::TrackSize smallest = kusunga::MinTrackSize(
+            mode_ != Mode::kNormal,
+            kusunga::ScaleFromDpi(::GetDpiForWindow(window_)));
         auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
-        info->ptMinTrackSize.x = 0;
-        info->ptMinTrackSize.y = 0;
+        info->ptMinTrackSize.x = smallest.width;
+        info->ptMinTrackSize.y = smallest.height;
         return 0;
       }
       break;
@@ -385,45 +492,28 @@ void PickerBridge::SaveWindow() {
   saved_ = true;
 }
 
-// Puts the style and the position back without showing or activating anything
-// (SetWindowPlacement would show a hidden window and activate it). The caller
-// then shows the window as DecideRestoreShow says.
-void PickerBridge::RestoreWindow(bool show_manage, bool activate) {
+// How the history window comes back from the picker or the toast: what
+// DecideRestoreShow says for the state saved when they opened. The bridge's
+// only DecideRestoreShow, so Esc gives RunClose and the restore one answer
+// (reviewer L4).
+kusunga::RestoreShow PickerBridge::RestoreShowFor(bool show_manage,
+                                                  bool activate) const {
+  return kusunga::DecideRestoreShow(saved_visible_, saved_minimised_,
+                                    show_manage, activate, saved_maximised_);
+}
+
+// Puts the style and the position back (not with SetWindowPlacement, which
+// would show a hidden window and activate it), then shows or hides the window
+// as [show] (RestoreShowFor) says. kusunga::RunRestore gives the order: a
+// window that ends hidden or minimised is hidden first, and the style never
+// changes WS_VISIBLE behind Windows' back (W5, R2). Without WS_MINIMIZE /
+// WS_MAXIMIZE: the window is put at its normal rectangle, and those states
+// come from the show command.
+void PickerBridge::RestoreWindow(kusunga::RestoreShow show) {
   if (!saved_) return;
-  const bool was_visible = saved_visible_;
-  const bool was_minimised = saved_minimised_;
-  const bool was_maximised = saved_maximised_;
-  // Without WS_MINIMIZE / WS_MAXIMIZE: the window is put at its normal
-  // rectangle first, and those states are applied by the show command below.
-  ::SetWindowLongPtr(
-      window_, GWL_STYLE,
-      static_cast<LONG_PTR>(
-          kusunga::StyleForRestore(static_cast<uintptr_t>(saved_style_))));
-  ::SetWindowLongPtr(window_, GWL_EXSTYLE, saved_ex_style_);
-  const kusunga::Rect& r = saved_rect_;
-  ::SetWindowPos(window_, HWND_NOTOPMOST, r.left, r.top, r.Width(), r.Height(),
-                 SWP_NOACTIVATE | SWP_FRAMECHANGED);
   saved_ = false;
-  switch (kusunga::DecideRestoreShow(was_visible, was_minimised, show_manage,
-                                     activate, was_maximised)) {
-    case kusunga::RestoreShow::kHide:
-      ::ShowWindow(window_, SW_HIDE);
-      break;
-    case kusunga::RestoreShow::kMinimizedNoActivate:
-      ::ShowWindow(window_, SW_SHOWMINNOACTIVE);
-      break;
-    case kusunga::RestoreShow::kShowNoActivate:
-      ::ShowWindow(window_, SW_SHOWNOACTIVATE);
-      break;
-    case kusunga::RestoreShow::kShowActivate:
-      ::ShowWindow(window_, SW_SHOW);
-      ::SetForegroundWindow(window_);
-      break;
-    case kusunga::RestoreShow::kShowMaximizedActivate:
-      ::ShowWindow(window_, SW_SHOWMAXIMIZED);
-      ::SetForegroundWindow(window_);
-      break;
-  }
+  WinRestorePlatform platform(window_, saved_ex_style_, saved_rect_);
+  kusunga::RunRestore(platform, static_cast<uintptr_t>(saved_style_), show);
 }
 
 void PickerBridge::ApplySmallShape(kusunga::Rect frame, bool no_activate) {
@@ -466,16 +556,24 @@ void PickerBridge::EnterPicker() {
   ::SetForegroundWindow(window_);
 }
 
-void PickerBridge::LeavePicker(bool show_manage, bool activate) {
+void PickerBridge::LeavePicker(kusunga::RestoreShow show) {
   if (mode_ != Mode::kPicker) return;
   mode_ = Mode::kNormal;
-  RestoreWindow(show_manage, activate);
+  RestoreWindow(show);
 }
 
-void PickerBridge::HidePickerForPaste() { LeavePicker(false, false); }
+void PickerBridge::HidePickerForPaste() {
+  LeavePicker(RestoreShowFor(false, false));
+}
 
 // Esc: the history window comes back without being activated and the window
 // the user was in gets the focus back (Kusunga only if it was in front).
+// kusunga::RunClose gives the order (E1): when the picker goes off the screen,
+// that window is activated first, so Windows never hands the activation to a
+// window of its own choosing. How the history window comes back is decided
+// once, and RunClose and the restore both get that answer (reviewer L4).
+// closing_ makes WindowDeactivated leave the picker to Esc when that
+// activation sends it WA_INACTIVE.
 void PickerBridge::ClosePicker() {
   if (mode_ != Mode::kPicker) return;
   HWND previous = target_;
@@ -483,17 +581,26 @@ void PickerBridge::ClosePicker() {
       previous && ::IsWindow(previous) && !IsOurWindow(previous);
   const kusunga::ClosePlan plan =
       kusunga::PlanClose(manage_was_visible_, has_target);
-  LeavePicker(plan.show_manage, plan.activate_kusunga);
-  if (plan.reactivate_target) {
-    if (::IsIconic(previous)) ::ShowWindow(previous, SW_RESTORE);
-    ::SetForegroundWindow(previous);
-  }
+  const kusunga::RestoreShow show =
+      RestoreShowFor(plan.show_manage, plan.activate_kusunga);
+  closing_ = true;
+  kusunga::RunClose(
+      show,
+      plan.reactivate_target ? reinterpret_cast<uintptr_t>(previous)
+                             : uintptr_t{0},
+      [](uintptr_t window) {
+        HWND hwnd = reinterpret_cast<HWND>(window);
+        if (::IsIconic(hwnd)) ::ShowWindow(hwnd, SW_RESTORE);
+        ::SetForegroundWindow(hwnd);
+      },
+      [this, show] { LeavePicker(show); });
+  closing_ = false;
   target_ = nullptr;
 }
 
 void PickerBridge::WindowDeactivated() {
-  if (mode_ != Mode::kPicker || pasting_) return;
-  LeavePicker(manage_was_visible_, false);
+  if (mode_ != Mode::kPicker || pasting_ || closing_) return;
+  LeavePicker(RestoreShowFor(manage_was_visible_, false));
   target_ = nullptr;
   channel_->InvokeMethod("dismissed", nullptr);
 }
@@ -512,16 +619,43 @@ void PickerBridge::ShowToast() {
 void PickerBridge::HideToast() {
   if (mode_ != Mode::kToast) return;
   mode_ = Mode::kNormal;
-  RestoreWindow(false, false);
+  RestoreWindow(RestoreShowFor(false, false));
 }
 
+// kusunga::RunPaste activates the remembered window while the picker still
+// shows (W7), so the picker gets WA_INACTIVE in the middle of the flow:
+// pasting_ makes WindowDeactivated leave the picker to the flow, which hides
+// it right after.
 std::string PickerBridge::RunPasteFlow(const std::string& text, bool post,
                                        bool skip_history) {
   pasting_ = true;
-  WinPastePlatform platform(this, window_, format_own_, own_, skip_history);
+  WinPastePlatform platform(this, window_, format_own_, own_, skip_history,
+                            watcher_);
+  std::vector<kusunga::TraceEntry> trace;
   const kusunga::PasteResult result = kusunga::RunPaste(
-      platform, text, reinterpret_cast<uintptr_t>(target_), post);
+      platform, text, reinterpret_cast<uintptr_t>(target_), post, &trace);
   target_ = nullptr;
   pasting_ = false;
+  // Dart logs the trace in debug builds only (kDebugMode), so only they send
+  // it (reviewer C4). Release and profile builds define NDEBUG: CMake's
+  // release flags have /DNDEBUG, and windows/CMakeLists.txt gives profile
+  // builds the release flags.
+#ifndef NDEBUG
+  SendPasteTrace(trace);
+#endif
   return kusunga::PasteResultName(result);
+}
+
+// The paste trace for Dart's log (W7): each step's log code and its number,
+// nothing else. Sent in debug builds only (see RunPasteFlow).
+void PickerBridge::SendPasteTrace(
+    const std::vector<kusunga::TraceEntry>& trace) {
+  EncodableList steps;
+  for (const kusunga::TraceEntry& entry : trace) {
+    steps.push_back(EncodableValue(EncodableList{
+        EncodableValue(kusunga::TraceStepName(entry.step)),
+        EncodableValue(static_cast<int32_t>(entry.value))}));
+  }
+  channel_->InvokeMethod(
+      "pasteTrace", std::make_unique<EncodableValue>(std::move(steps)));
 }

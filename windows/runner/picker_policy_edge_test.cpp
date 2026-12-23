@@ -34,6 +34,21 @@ class Fake : public PastePlatform {
   int calls = 0;
   int gone_at = -1;             // the window is destroyed at this time
   int modifiers_until_ms = -1;
+  // Alt or Shift pressed, and held, from this time on (reviewer R2).
+  int modifier_pressed_at = -1;
+  // NowMs is GetTickCount64's low 31 bits in picker_bridge.cpp, which wrap to
+  // 0 every 24.8 days. The clock starts this far along.
+  uint32_t clock_offset = 0;
+  // A wait that never ended: after 100 s the window comes to the front and
+  // the keys come up, so the test ends and says so.
+  bool hung = false;
+  // SendInput answers [answer] events in, whatever it was given (otherwise
+  // all of them).
+  bool fixed_answer = false;
+  int answer = 0;
+  int send_calls = 0;
+  // Another window has the clipboard open until then (absolute ms).
+  int clipboard_busy_until = -1;
   uint32_t own = kMediumRid;
   uint32_t target = kMediumRid;
   std::string written;
@@ -45,7 +60,10 @@ class Fake : public PastePlatform {
   }
   void HidePicker() override { log.push_back("hide"); }
   bool IsUsableTarget(uintptr_t) override { return usable; }
-  void Activate(uintptr_t) override { log.push_back("activate"); }
+  bool Activate(uintptr_t) override {
+    log.push_back("activate");
+    return true;
+  }
   uintptr_t Foreground() override {
     calls++;
     if (steal_after_calls >= 0 && calls > steal_after_calls) {
@@ -57,14 +75,53 @@ class Fake : public PastePlatform {
     }
     return foreground;
   }
+  // The focus comes back with the activation here, on the window itself
+  // (picker_policy_test.cpp's FakeDesktop tests a late focus, W7). It reads
+  // the foreground Foreground() last worked out, so the calls Foreground()
+  // counts stay the flow's own.
+  bool ForegroundFocus(uintptr_t* active, uintptr_t* focus) override {
+    *active = foreground;
+    *focus = foreground;
+    return true;
+  }
   uint32_t OwnIntegrity() override { return own; }
   uint32_t TargetIntegrity(uintptr_t) override { return target; }
   bool ModifiersDown() override {
-    return modifiers_until_ms >= 0 && now < modifiers_until_ms;
+    return (modifiers_until_ms >= 0 && now < modifiers_until_ms) ||
+           (modifier_pressed_at >= 0 && now >= modifier_pressed_at);
   }
-  void SendPaste() override { log.push_back("send@" + std::to_string(now)); }
-  void Sleep(int ms) override { now += ms; }
-  int NowMs() override { return now; }
+  bool ReadClipboardChange() override {
+    log.push_back("read");
+    return true;
+  }
+  bool ClipboardFree(uint32_t* error) override {
+    if (clipboard_busy_until >= 0 && now < clipboard_busy_until) {
+      *error = 5;  // ERROR_ACCESS_DENIED
+      return false;
+    }
+    return true;
+  }
+  uint16_t ScanCode(uint32_t) override { return 0; }
+  int SendKeys(const KeyEvent*, int count, uint32_t*) override {
+    log.push_back("send@" + std::to_string(now));
+    send_calls++;
+    return fixed_answer ? answer : count;
+  }
+  void Sleep(int ms) override {
+    now += ms;
+    if (now > 100000 && !hung) {
+      hung = true;
+      target_front_at = now;
+      steal_after_calls = -1;
+      gone_at = -1;
+      modifiers_until_ms = -1;
+      modifier_pressed_at = -1;
+    }
+  }
+  int NowMs() override {
+    return static_cast<int>((static_cast<uint32_t>(now) + clock_offset) &
+                            0x7FFFFFFFu);
+  }
   bool Sent() const {
     for (const auto& l : log)
       if (l.rfind("send", 0) == 0) return true;
@@ -79,42 +136,48 @@ class Fake : public PastePlatform {
 
 int main() {
   // ---- focus confirmation at the limit: 499, 500, 501 ms ----
+  // In front with its focus by 500 ms, then the same focus for kFocusSettleMs
+  // (W7, third round): sent once it has held, counted from the first poll
+  // (every 10 ms) that saw it.
   for (int d : {0, 1, 499, 500}) {
     Fake p;
     p.target_front_at = d;
     CHECK(RunPaste(p, "x", 200, true) == PasteResult::kPasted);
-    CHECK(p.Sent());
+    CHECK(p.SentAt() == (d + kPollMs - 1) / kPollMs * kPollMs + kFocusSettleMs);
   }
   for (int d : {501, 502, 510, 1000}) {
     Fake p;
     p.target_front_at = d;
     CHECK(RunPaste(p, "x", 200, true) == PasteResult::kFocusTimeout);
     CHECK(!p.Sent());
+    CHECK(p.now == kFocusTimeoutMs);
     CHECK(p.written == "x");  // still on the clipboard
   }
 
-  // ---- focus stolen at every step after the confirmation ----
-  // Foreground() is asked: once per poll until confirmed, then once more right
-  // before sending. A thief that arrives at any of those moments stops the
-  // keystroke.
-  for (int after = 2; after < 8; after++) {
+  // ---- focus stolen at every look before the send ----
+  // Foreground() is asked once per poll: 3 times until the window is in front
+  // (0, 10 and 20 ms), 10 more while its focus holds still (to 120 ms), then
+  // once right before sending. A thief that arrives at any of those 14 looks
+  // stops the keystroke; one that comes after the last look is too late to
+  // matter.
+  for (int after = 0; after < 16; after++) {
     Fake p;
-    p.target_front_at = 20;  // confirmed on the 4th call (0, 10, 20 -> 3rd)
+    p.target_front_at = 20;
     p.steal_after_calls = after;
-    PasteResult r = RunPaste(p, "x", 200, true);
-    if (p.Sent()) {
-      // Allowed only if the thief arrived after the last check.
-      CHECK(r == PasteResult::kPasted);
+    const PasteResult r = RunPaste(p, "x", 200, true);
+    if (after >= 14) {
+      CHECK(r == PasteResult::kPasted && p.SentAt() == 20 + kFocusSettleMs);
     } else {
       CHECK(r == PasteResult::kFocusTimeout);
+      CHECK(!p.Sent());
     }
   }
-  {  // stolen between the confirmation and the send, modifiers still held
+  {  // stolen after the focus held still, while the modifiers are held
     Fake p;
-    p.modifiers_until_ms = 100;
-    p.steal_after_calls = 3;  // 3 polls to confirm, thief on the next ask
+    p.modifiers_until_ms = 200;
+    p.steal_after_calls = 13;  // the 14th look is the one before sending
     CHECK(RunPaste(p, "x", 200, true) == PasteResult::kFocusTimeout);
-    CHECK(!p.Sent());
+    CHECK(!p.Sent() && p.now == 200);
   }
 
   // ---- the target quits at each point ----
@@ -130,22 +193,117 @@ int main() {
     CHECK(RunPaste(p, "x", 200, true) == PasteResult::kFocusTimeout);
     CHECK(!p.Sent());
   }
-  {  // while the modifier keys are being waited for
+  {  // while the modifier keys are being waited for (the focus held still
+     // from 20 to 120 ms)
     Fake p;
     p.modifiers_until_ms = 200;
-    p.gone_at = 100;
+    p.gone_at = 150;
     CHECK(RunPaste(p, "x", 200, true) != PasteResult::kPasted);
     CHECK(!p.Sent());
   }
 
   // ---- modifier wait boundaries ----
+  // The 300 ms start once the focus has held still: in front at 0 ms, still
+  // at kFocusSettleMs.
   for (int until : {0, 1, 299, 300}) {
     Fake p;
     p.target_front_at = 0;
-    p.modifiers_until_ms = until;
+    p.modifiers_until_ms = kFocusSettleMs + until;
     CHECK(RunPaste(p, "x", 200, true) == PasteResult::kPasted);
-    CHECK(p.SentAt() >= until);
-    CHECK(p.SentAt() <= 300 + 10);
+    CHECK(p.SentAt() >= kFocusSettleMs + until);
+    CHECK(p.SentAt() <= kFocusSettleMs + 300 + 10);
+  }
+  {  // 1 ms too late: copy only, at the end of the 300 ms
+    Fake p;
+    p.target_front_at = 0;
+    p.modifiers_until_ms = kFocusSettleMs + 301;
+    CHECK(RunPaste(p, "x", 200, true) == PasteResult::kCopyOnly);
+    CHECK(!p.Sent() && p.now == kFocusSettleMs + kModifierTimeoutMs);
+  }
+
+  // ---- the millisecond clock wraps during a wait ----
+  // Each wait measures across the wrap and ends on time. A wait that took
+  // NowMs() - start as it came would see a huge negative time after the wrap
+  // and never end while its condition stayed false.
+  {
+    Fake never;  // the window never comes: the clock wraps 51 ms in
+    never.clock_offset = 0x7FFFFFFFu - 50;
+    never.target_front_at = -1;
+    CHECK(RunPaste(never, "x", 200, true) == PasteResult::kFocusTimeout);
+    CHECK(!never.hung && never.now == kFocusTimeoutMs);
+    Fake comes;  // in front at 20 ms; the clock wraps while it holds still
+    comes.clock_offset = 0x7FFFFFFFu - 50;
+    CHECK(RunPaste(comes, "x", 200, true) == PasteResult::kPasted);
+    CHECK(!comes.hung && comes.SentAt() == 20 + kFocusSettleMs);
+    Fake held;  // Ctrl held for ever; the clock wraps during the 300 ms
+    held.clock_offset = 0x7FFFFFFFu - 200;
+    held.modifiers_until_ms = INT32_MAX;
+    CHECK(RunPaste(held, "x", 200, true) == PasteResult::kCopyOnly);
+    CHECK(!held.hung && !held.Sent());
+    CHECK(held.now == 20 + kFocusSettleMs + kModifierTimeoutMs);
+  }
+
+  // ---- what SendInput answers ----
+  // Both key-downs in: pasted. Fewer: copy only. A second call goes out only
+  // to release keys that went down and not up. An answer SendInput cannot
+  // give (below 0, above the count) is read as none in, or all in.
+  for (int answer : {-5, 0, 1, 2, 3, 4, 5, 1000}) {
+    Fake p;
+    p.fixed_answer = true;
+    p.answer = answer;
+    const PasteResult r = RunPaste(p, "x", 200, true);
+    CHECK(r == (answer >= 2 ? PasteResult::kPasted : PasteResult::kCopyOnly));
+    const bool owed = answer >= 1 && answer <= 3;
+    CHECK(p.send_calls == (owed ? 2 : 1));
+  }
+
+  // ---- the clipboard wait at its limit: free by 200 ms, or 1 ms late ----
+  // It starts once the focus has held still and the modifiers are up: here
+  // at 120 ms.
+  for (int busy : {0, 1, 199, 200}) {
+    Fake p;
+    p.clipboard_busy_until = 20 + kFocusSettleMs + busy;
+    CHECK(RunPaste(p, "x", 200, true) == PasteResult::kPasted);
+    CHECK(p.SentAt() >= 20 + kFocusSettleMs + busy);
+    CHECK(p.SentAt() <= 20 + kFocusSettleMs + kClipboardTimeoutMs);
+  }
+  {
+    Fake p;
+    p.clipboard_busy_until = 20 + kFocusSettleMs + kClipboardTimeoutMs + 1;
+    CHECK(RunPaste(p, "x", 200, true) == PasteResult::kCopyOnly);
+    CHECK(!p.Sent() && p.now == 20 + kFocusSettleMs + kClipboardTimeoutMs);
+  }
+  {  // the window is stolen while the clipboard is waited for
+    Fake p;
+    p.clipboard_busy_until = 200;
+    p.steal_after_calls = 13;  // the 14th look is the one before sending
+    CHECK(RunPaste(p, "x", 200, true) == PasteResult::kFocusTimeout);
+    CHECK(!p.Sent() && p.now == 200);
+  }
+
+  // ---- reviewer R2: Alt or Shift pressed after the modifier wait ----
+  // The keys are up at the wait (120 ms); the clipboard is free at 200 ms,
+  // and the last look before sending checks the keys again. Down by then:
+  // copy only, no keys, pasteTraceFocusState 7. Pressed after it: too late
+  // to matter.
+  for (int at : {121, 150, 199, 200, 201}) {
+    Fake p;
+    p.clipboard_busy_until = 200;
+    p.modifier_pressed_at = at;
+    std::vector<TraceEntry> trace;
+    const PasteResult r = RunPaste(p, "x", 200, true, &trace);
+    int state = -1;
+    for (const TraceEntry& e : trace) {
+      if (e.step == TraceStep::kFocusState) state = e.value;
+    }
+    if (at <= 200) {
+      CHECK(r == PasteResult::kCopyOnly);
+      CHECK(!p.Sent() && p.now == 200);
+      CHECK(state == 7);
+    } else {
+      CHECK(r == PasteResult::kPasted);
+      CHECK(p.SentAt() == 200 && state == 0);
+    }
   }
 
   // ---- administrator checks never send, whatever the timing ----
@@ -198,12 +356,17 @@ int main() {
     CHECK(!p.Sent());
   }
 
-  // ---- order of the steps: write, hide, activate, then send ----
+  // ---- order of the steps: write, activate, hide, read, then send ----
+  // The window that was in front is activated while the picker is still the
+  // foreground window, and only then is the picker hidden (W7). Kusunga's
+  // watcher reads the pick before the keys go out (W7, third round).
   {
     Fake p;
     RunPaste(p, "x", 200, true);
-    CHECK(p.log.size() == 4);
-    CHECK(p.log[0] == "write" && p.log[1] == "hide" && p.log[2] == "activate");
+    CHECK(p.log.size() == 5);
+    CHECK(p.log.size() == 5 && p.log[0] == "write" && p.log[1] == "activate" &&
+          p.log[2] == "hide" && p.log[3] == "read" &&
+          p.log[4].rfind("send", 0) == 0);
   }
 
   // ---- key names: every damaged form is refused ----

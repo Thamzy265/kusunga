@@ -33,6 +33,11 @@ enum DiagLog {
     "loginItemNeedsApproval", "dataExported", "dataExportedHistory", "dataImported",
     "dataImportedHistory", "dataImportSkipped", "importRejected", "importFailed",
     "exportFailed", "deleteEverythingDone", "deleteEverythingFailed", "deleteFileFailed",
+    "pasteTraceWrite", "pasteTraceActivate", "pasteTraceHide", "pasteTraceLevel",
+    "pasteTraceFront", "pasteTraceFocus", "pasteTraceFocusMoves", "pasteTraceSteady",
+    "pasteTraceFocusOnFrame", "pasteTraceModifiers", "pasteTraceWatcher", "pasteTraceClipboard",
+    "pasteTraceClipboardError", "pasteTraceFocusState", "pasteTraceSent", "pasteTraceSendError",
+    "pasteTraceResult", "pasteTraceEnd",
     // Native
     "pasteResult", "postKeyNone", "postKeyCode", "postForced", "postFrontmostOk", "postTiming",
     "postSourceState", "postSourceNil", "postTap", "postEventNil", "postSent",

@@ -25,8 +25,10 @@ enum LogCode {
   hotkeyRegisterFailed,
   pasteFocusTimeout,
   pastePermissionMissing,
-  // Copy-only for another reason: paste mode, a key still held, an unreadable
-  // integrity level, or no key that types "v".
+  // Copy-only for another reason: paste mode, a key still held (on Windows
+  // also one pressed again right before Ctrl+V), an unreadable integrity
+  // level, or no key that types "v"; on Windows also a clipboard another
+  // window kept open, or a Ctrl+V Windows did not take in full.
   pasteCopyOnly,
   // Permission state (detail: 1 post, 2 accessibility trusted, 4 listen) at
   // start-up and before each paste, and a debug-build forced post.
@@ -122,6 +124,49 @@ enum LogCode {
   deleteEverythingDone,
   deleteEverythingFailed,
   deleteFileFailed,
+
+  // W7, third round: the Windows paste trace (windows/runner/picker_policy.h,
+  // TraceStep), one line per step of each paste, debug builds only. Numbers
+  // only, never text, a window or an app: times in ms from the start of the
+  // paste unless said otherwise, -1 for "never" or "not at all".
+  // pasteTraceWrite: ms the write took, -1 failed. pasteTraceActivate: 1
+  // SetForegroundWindow taken, 0 refused, -1 no target. pasteTraceHide: the
+  // picker hidden. pasteTraceLevel: 0 send, 1 administrator window, 2
+  // unknown. pasteTraceFront: first in front. pasteTraceFocus: first active
+  // with a focus window. pasteTraceFocusMoves: times that focus changed or
+  // went before it held. pasteTraceSteady: held for 100 ms.
+  // pasteTraceFocusOnFrame: 1 the focus that held is the window itself, 0 a
+  // window inside it. pasteTraceModifiers: ms waited for the keys, -1 still
+  // held. pasteTraceWatcher: ms Kusunga's watcher took to read the pick, -1
+  // unread (no change, Kusunga's own change such as a snippet, capture paused,
+  // or the clipboard locked). pasteTraceClipboard: ms waited for a free
+  // clipboard, -1 still open. pasteTraceClipboardError: Windows' error from
+  // OpenClipboard. pasteTraceFocusState: the last look (0 ready, 1 not in
+  // front, 2 no thread info, 3 another window active, 4 no focus window, 5
+  // another focus window), or 6: a focus window, but none held still in time,
+  // or 7: a modifier key down again right before sending (copy only).
+  // pasteTraceSent: key events Windows took, of 4.
+  // pasteTraceSendError: Windows' error when it took fewer. pasteTraceResult:
+  // 0 pasted, 2 focus timeout, 3 target gone, 4 administrator window, 5 copy
+  // only, 6 failed. pasteTraceEnd: the answer was ready.
+  pasteTraceWrite,
+  pasteTraceActivate,
+  pasteTraceHide,
+  pasteTraceLevel,
+  pasteTraceFront,
+  pasteTraceFocus,
+  pasteTraceFocusMoves,
+  pasteTraceSteady,
+  pasteTraceFocusOnFrame,
+  pasteTraceModifiers,
+  pasteTraceWatcher,
+  pasteTraceClipboard,
+  pasteTraceClipboardError,
+  pasteTraceFocusState,
+  pasteTraceSent,
+  pasteTraceSendError,
+  pasteTraceResult,
+  pasteTraceEnd,
 }
 
 abstract interface class ErrorLog {

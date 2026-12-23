@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kusunga/log/app_log.dart';
 import 'package:kusunga/picker/channel_picker_port.dart';
 import 'package:kusunga/picker/picker_port.dart';
 import 'package:kusunga/picker/shortcut.dart';
@@ -232,6 +233,102 @@ void main() {
       await send('somethingElse');
       await sub.cancel();
       expect(got, isEmpty);
+    });
+
+    test('pasteTrace (Windows, W7) arrives as one event: each step as its '
+        'log code and number, in order', () async {
+      final p = port();
+      final got = <PickerNativeEvent>[];
+      final sub = p.events.listen(got.add);
+      await send('pasteTrace', [
+        ['pasteTraceWrite', 3],
+        ['pasteTraceFocus', -1],
+        ['pasteTraceClipboardError', 5],
+        ['pasteTraceResult', 0],
+        ['pasteTraceEnd', 150],
+      ]);
+      await sub.cancel();
+      expect(got.single, isA<PasteTraced>());
+      expect((got.single as PasteTraced).steps, [
+        (LogCode.pasteTraceWrite, 3),
+        (LogCode.pasteTraceFocus, -1),
+        (LogCode.pasteTraceClipboardError, 5),
+        (LogCode.pasteTraceResult, 0),
+        (LogCode.pasteTraceEnd, 150),
+      ]);
+    });
+
+    test('a pasteTrace that is not all trace steps with whole numbers is '
+        'dropped whole: no text ever reaches the log', () async {
+      final p = port();
+      final got = <PickerNativeEvent>[];
+      final sub = p.events.listen(got.add);
+      for (final bad in <Object?>[
+        null,
+        'pasteTraceWrite 3',
+        7,
+        <Object?>[],
+        {'pasteTraceWrite': 3},
+        [
+          ['pasteTraceWrite'],
+        ],
+        [
+          ['pasteTraceWrite', 3, 4],
+        ],
+        [
+          ['pasteTraceWrite', '3'],
+        ],
+        [
+          ['pasteTraceWrite', 3.5],
+        ],
+        [
+          ['pasteTraceWrite', null],
+        ],
+        [
+          [3, 'pasteTraceWrite'],
+        ],
+        // A log code, but not a trace step.
+        [
+          ['pasteSource', 1],
+        ],
+        [
+          ['flushFailed', 1],
+        ],
+        // No such code.
+        [
+          ['pasteTraceSomething', 1],
+        ],
+        [
+          ['PasteTraceWrite', 1],
+        ],
+        [
+          ['call me on 07700 900123', 1],
+        ],
+        // One bad step spoils the rest.
+        [
+          ['pasteTraceWrite', 3],
+          ['secret text', 1],
+        ],
+        [
+          ['pasteTraceWrite', 3],
+          'pasteTraceEnd',
+        ],
+        // More steps than the flow has (it has 18, each at most once).
+        List.filled(33, ['pasteTraceWrite', 1]),
+      ]) {
+        await send('pasteTrace', bad);
+      }
+      await sub.cancel();
+      expect(got, isEmpty);
+    });
+
+    test('a pasteTrace of 32 steps is the most kept', () async {
+      final p = port();
+      final got = <PickerNativeEvent>[];
+      final sub = p.events.listen(got.add);
+      await send('pasteTrace', List.filled(32, ['pasteTraceEnd', 1]));
+      await sub.cancel();
+      expect((got.single as PasteTraced).steps.length, 32);
     });
   });
 }

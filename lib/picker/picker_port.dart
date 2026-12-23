@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../log/app_log.dart';
 import 'shortcut.dart';
 
 /// What happened when native code tried to register the shortcut.
@@ -57,6 +58,13 @@ class ShortcutPressed extends PickerNativeEvent {
 /// code has already put the window back.
 class PickerDismissed extends PickerNativeEvent {
   const PickerDismissed();
+}
+
+/// Windows, after each paste: what the paste flow did, step by step (W7).
+/// Each step is a `pasteTrace...` log code and one number, never text.
+class PasteTraced extends PickerNativeEvent {
+  const PasteTraced(this.steps);
+  final List<(LogCode, int)> steps;
 }
 
 /// The part of the Mac / Windows code that the picker uses. Kept small so

@@ -30,6 +30,9 @@ bool FlutterWindow::OnCreate() {
       flutter_controller_->engine()->messenger(), GetHandle(), &own_changes_);
   picker_bridge_ = std::make_unique<PickerBridge>(
       flutter_controller_->engine()->messenger(), GetHandle(), &own_changes_);
+  // The paste flow has the watcher read a pick before it sends Ctrl+V (W7).
+  // The picker bridge is destroyed first (OnDestroy).
+  picker_bridge_->SetClipboardWatcher(clipboard_bridge_.get());
   typed_shortcut_bridge_ = std::make_unique<TypedShortcutBridge>(
       flutter_controller_->engine()->messenger(), GetHandle(), &own_changes_);
   login_item_bridge_ = std::make_unique<LoginItemBridge>(

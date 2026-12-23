@@ -5,6 +5,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kusunga/log/app_log.dart';
 import 'package:kusunga/picker/picker_port.dart';
 import 'package:kusunga/picker/shortcut.dart';
 
@@ -117,6 +118,42 @@ void main() {
       for (final n in names) {
         expect(dartNames, contains(n));
       }
+    });
+  });
+
+  group('the paste trace (Windows, W7)', () {
+    final policy = read('windows/runner/picker_policy.h');
+    final bridge = read('windows/runner/picker_bridge.cpp');
+    final dartPort = read('lib/picker/channel_picker_port.dart');
+
+    test('every step name Windows sends is a Dart log code, and back', () {
+      final names = [
+        for (final m in RegExp(r'return "(pasteTrace\w+)";').allMatches(policy))
+          m.group(1)!,
+      ];
+      final dart = {
+        for (final c in LogCode.values)
+          if (c.name.startsWith('pasteTrace')) c.name,
+      };
+      expect(names.toSet(), dart);
+      expect(names.length, names.toSet().length, reason: 'a name twice');
+      // One name for each step the flow has.
+      final steps = RegExp(
+        r'enum class TraceStep \{([^}]*)\}',
+      ).firstMatch(policy)!.group(1)!;
+      expect(
+        RegExp(r'^\s*k\w+,', multiLine: true).allMatches(steps).length,
+        names.length,
+      );
+    });
+
+    test('Windows sends it, Dart handles it, and only Windows sends it', () {
+      expect(bridge, contains('"pasteTrace"'));
+      expect(dartPort, contains("case 'pasteTrace':"));
+      expect(
+        read('macos/Runner/PickerBridge.swift'),
+        isNot(contains('pasteTrace')),
+      );
     });
   });
 
