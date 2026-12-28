@@ -612,23 +612,121 @@ void main() {
       await tester.pump(picker.toastDuration);
     });
   }
-  // Open finding M1.14-T1: QuitGuard holds one editor, and two can be stacked
-  // (the key that opens one, pressed twice before the next frame). Closing the
-  // top one leaves the guard empty. Remove `skip` with a fix.
-  testWidgets('two editors stacked (F2 twice in one frame): after the top one '
-      'closes, an edit in the one left is still asked about', (tester) async {
-    await showApp(tester);
-    await tester.tap(find.textContaining('Mobile').first);
-    await tester.pump();
-    await tester.sendKeyEvent(LogicalKeyboardKey.f2);
-    await tester.sendKeyEvent(LogicalKeyboardKey.f2);
-    await tester.pumpAndSettle();
-    await tester.tap(hook('snippet-editor-cancel').last);
-    await tester.pumpAndSettle();
-    expect(hook('snippet-editor'), findsOneWidget);
-    await type(tester, 'content', _secret);
-    await askToQuit(tester);
-    expect(steps, ['show window']);
-    expect(find.text(_title), findsOneWidget);
-  }, skip: true);
+
+  // Finding M1.14-T1: the key that opens an editor, pressed twice before the
+  // next frame, stacked two; the quit guard then lost the lower one.
+  group('one editor at a time', () {
+    testWidgets('F2 twice in one frame opens one editor, and a quit asks about '
+        'its edit with the text intact', (tester) async {
+      await showApp(tester);
+      await tester.tap(find.textContaining('Mobile').first);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.f2);
+      await tester.sendKeyEvent(LogicalKeyboardKey.f2);
+      await tester.pumpAndSettle();
+      expect(hook('snippet-editor'), findsOneWidget);
+      await type(tester, 'content', _secret);
+      await askToQuit(tester);
+      expect(steps, ['show window']);
+      expect(find.text(_title), findsOneWidget);
+      expect(textIn(tester, 'content'), _secret);
+    });
+
+    testWidgets('F2 and New snippet in one frame open one editor: the first', (
+      tester,
+    ) async {
+      await showApp(tester);
+      await tester.tap(find.textContaining('Mobile').first);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.f2);
+      await tester.tap(hook('snippet-new'), warnIfMissed: false);
+      await tester.pumpAndSettle();
+      expect(hook('snippet-editor'), findsOneWidget);
+      expect(textIn(tester, 'name'), 'Mobile');
+    });
+
+    testWidgets('S twice on a History row opens one editor; saving it adds one '
+        'snippet, says so once and gives the row its focus back', (
+      tester,
+    ) async {
+      await showApp(tester, snippetsTab: false);
+      source.copy('from history');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('from history'));
+      await tester.pump();
+      final row = FocusManager.instance.primaryFocus;
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyS);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyS);
+      await tester.pumpAndSettle();
+      expect(hook('snippet-editor'), findsOneWidget);
+      await type(tester, 'name', 'Renamed');
+      await askToQuit(tester);
+      expect(find.text(_title), findsOneWidget);
+      await choose(tester, _keep);
+      expect(textIn(tester, 'name'), 'Renamed');
+
+      await tester.tap(hook('snippet-editor-save'));
+      await tester.pumpAndSettle();
+      expect(hook('snippet-editor'), findsNothing);
+      expect(history.snippets.items.map((s) => s.name), ['Mobile', 'Renamed']);
+      expect(find.text('Snippet saved'), findsOneWidget);
+      expect(FocusManager.instance.primaryFocus, row);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expect(find.text('Snippet saved'), findsNothing);
+    });
+
+    testWidgets('F2 twice, then Save: the row is selected and "Snippet saved" '
+        'shows once', (tester) async {
+      await showApp(tester);
+      await tester.tap(find.textContaining('Mobile').first);
+      await tester.pump();
+      final row = FocusManager.instance.primaryFocus;
+      await tester.sendKeyEvent(LogicalKeyboardKey.f2);
+      await tester.sendKeyEvent(LogicalKeyboardKey.f2);
+      await tester.pumpAndSettle();
+      await type(tester, 'content', _secret);
+      await tester.tap(hook('snippet-editor-save'));
+      await tester.pumpAndSettle();
+      expect(hook('snippet-editor'), findsNothing);
+      expect(history.snippets.textOf(id), _secret);
+      expect(FocusManager.instance.primaryFocus, row);
+      expect(find.text('Snippet saved'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expect(find.text('Snippet saved'), findsNothing);
+    });
+
+    for (final (how, close) in <(String, Future<void> Function(WidgetTester))>[
+      ('Cancel', (tester) => tester.tap(hook('snippet-editor-cancel'))),
+      ('Save', (tester) => tester.tap(hook('snippet-editor-save'))),
+      (
+        'removal from outside',
+        (tester) async {
+          final route = ModalRoute.of(tester.element(hook('snippet-editor')))!;
+          route.navigator!.removeRoute(route);
+        },
+      ),
+      (
+        'the whole app being rebuilt',
+        (tester) async {
+          await tester.pumpWidget(const SizedBox());
+          await showApp(tester);
+        },
+      ),
+    ]) {
+      testWidgets('after $how the editor opens again, and a quit asks about '
+          'it', (tester) async {
+        await showApp(tester);
+        await openEdit(tester);
+        await close(tester);
+        await tester.pumpAndSettle();
+        expect(hook('snippet-editor'), findsNothing);
+        await openEdit(tester);
+        await type(tester, 'content', _secret);
+        await askToQuit(tester);
+        expect(find.text(_title), findsOneWidget);
+      });
+    }
+  });
 }

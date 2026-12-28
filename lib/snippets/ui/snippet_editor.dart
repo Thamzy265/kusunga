@@ -73,18 +73,40 @@ String _issueText(ShortcutIssue issue, String mine) => switch (issue.problem) {
 
 final _allLetters = RegExp(r'^\p{L}+$', unicode: true);
 
+/// The editor last opened on each navigator. Whether it is still open is
+/// asked of its route, not kept in a flag: however the editor closes, even
+/// removed from outside or with the whole navigator, the next one can open.
+final _openEditors = Expando<Route<dynamic>>('snippet editor');
+const _editorRoute = RouteSettings(name: 'snippet editor');
+
 /// Opens the editor over the window: a 480 px sheet, or the full window under
 /// 600 px. Returns the id of the saved snippet, or null if it was cancelled.
+///
+/// One editor at a time, from every entry point: while one is open or opening
+/// (its key pressed twice before the next frame) this does nothing and returns
+/// null, as a cancel does. A quit asks about one editor only (M1.14-T1).
 Future<int?> showSnippetEditor(
   BuildContext context, {
   required SnippetService service,
   required SnippetEditorStart start,
-}) => showDialog<int>(
-  context: context,
-  // A click beside the sheet must not lose what was typed.
-  barrierDismissible: false,
-  builder: (context) => _SnippetEditor(service: service, start: start),
-);
+}) {
+  final navigator = Navigator.of(context, rootNavigator: true);
+  if (_openEditors[navigator]?.isActive ?? false) return Future.value();
+  final result = showDialog<int>(
+    context: context,
+    // A click beside the sheet must not lose what was typed.
+    barrierDismissible: false,
+    routeSettings: _editorRoute,
+    builder: (context) => _SnippetEditor(service: service, start: start),
+  );
+  // showDialog has pushed its route by now but doesn't return it. This only
+  // looks at the top route: it pops nothing.
+  navigator.popUntil((route) {
+    if (route.settings == _editorRoute) _openEditors[navigator] = route;
+    return true;
+  });
+  return result;
+}
 
 class _SnippetEditor extends StatefulWidget {
   const _SnippetEditor({required this.service, required this.start});
