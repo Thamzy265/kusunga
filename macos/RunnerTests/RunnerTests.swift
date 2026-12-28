@@ -759,7 +759,9 @@ class TerminationUnsavedTests: XCTestCase {
     XCTAssertEqual(steps, ["ask", "flush", "quit"])
   }
 
-  func testASecondQuitWhileDartIsAskedDoesNotAskAgain() {
+  /// The coordinator only: AppKit does not ask its delegate about a second
+  /// direct `terminate:` while the first one waits, it ends the process.
+  func testBeginAgainWhileDartIsAskedDoesNotAskAgain() {
     let c = make()
     _ = c.begin()
     XCTAssertEqual(c.begin(), .terminateLater)
@@ -776,9 +778,10 @@ class TerminationUnsavedTests: XCTestCase {
       TerminationCoordinator.clear(FlutterError(code: "error", message: nil, details: nil)))
   }
 
-  /// `cancel` sends `quitStopped`; a quit pressed from inside it must be a
-  /// new quit, with its own question.
-  func testAQuitStartedFromCancelIsANewQuit() {
+  /// The coordinator is ready for the next quit before it calls `cancel`, so
+  /// `begin` from inside it asks again. The coordinator only: AppKit does not
+  /// ask its delegate about a direct `terminate:` there, it ends the process.
+  func testBeginFromInsideCancelAsksAgain() {
     var again: (() -> Void)?
     let c = TerminationCoordinator(
       mayQuit: { [unowned self] answer in
@@ -806,7 +809,7 @@ class TerminationUnsavedTests: XCTestCase {
     XCTAssertEqual(steps, ["ask", "cancel", "ask", "flush", "quit"])
   }
 
-  func testAQuitDuringTheFlushNeitherAsksNorFlushesAgain() {
+  func testBeginAgainDuringTheFlushNeitherAsksNorFlushesAgain() {
     let c = make()
     _ = c.begin()
     answer(0, true)

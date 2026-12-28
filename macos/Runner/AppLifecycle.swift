@@ -49,6 +49,10 @@ final class TerminationCoordinator {
     RunLoop.main.perform(inModes: [.common], block: terminate)
   }
 
+  /// The answer to `applicationShouldTerminate`. Called again while a quit is
+  /// open, it joins that quit: no second question and no second flush. AppKit
+  /// does not always call it: a second direct `terminate:`, while a quit waits
+  /// or from inside [cancel], ends the process without asking the delegate.
   func begin() -> NSApplication.TerminateReply {
     guard flush != nil else { return .terminateNow }
     if phase != .idle { return .terminateLater }
