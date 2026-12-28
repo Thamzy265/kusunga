@@ -40,6 +40,15 @@ final class TerminationCoordinator {
   /// an error or an unknown method lets it go on.
   static func clear(_ answer: Any?) -> Bool { (answer as? Bool) ?? true }
 
+  /// Starts a quit that Dart asked for, after the call that asked for it has
+  /// returned. [terminate] waits inside itself until the quit is answered, and
+  /// a block on the main queue would hold that queue, and with it the timeout,
+  /// for as long. So it starts from the run loop instead, in the same modes as
+  /// the main queue.
+  static func startQuit(_ terminate: @escaping () -> Void) {
+    RunLoop.main.perform(inModes: [.common], block: terminate)
+  }
+
   func begin() -> NSApplication.TerminateReply {
     guard flush != nil else { return .terminateNow }
     if phase != .idle { return .terminateLater }

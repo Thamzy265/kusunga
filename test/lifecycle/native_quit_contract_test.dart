@@ -29,4 +29,21 @@ void main() {
     expect(cancel, isNonNegative);
     expect(swift.indexOf('"quitStopped"'), greaterThan(cancel));
   });
+
+  test('a quit from Dart is answered first and never waits on the main queue, '
+      'which the 3 s limit needs (R2)', () {
+    final bridge = File(
+      'macos/Runner/ClipboardBridge.swift',
+    ).readAsStringSync();
+    final start = bridge.indexOf('if call.method == "quit" {');
+    expect(start, isNonNegative);
+    final body = bridge.substring(start, bridge.indexOf('} else {', start));
+    final answer = body.indexOf('result(nil)');
+    expect(answer, isNonNegative);
+    expect(
+      body.indexOf('TerminationCoordinator.startQuit { NSApp.terminate(nil) }'),
+      greaterThan(answer),
+    );
+    expect(RegExp(r'\.terminate\(').allMatches(bridge), hasLength(1));
+  });
 }

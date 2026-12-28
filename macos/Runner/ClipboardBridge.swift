@@ -57,7 +57,7 @@ final class ClipboardBridge: NSObject, FlutterStreamHandler {
     lifecycle.setMethodCallHandler { call, result in
       if call.method == "quit" {
         result(nil)
-        DispatchQueue.main.async { NSApp.terminate(nil) }
+        TerminationCoordinator.startQuit { NSApp.terminate(nil) }
       } else {
         result(FlutterMethodNotImplemented)
       }

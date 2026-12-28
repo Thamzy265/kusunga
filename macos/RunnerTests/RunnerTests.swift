@@ -855,6 +855,34 @@ class TerminationUnsavedTests: XCTestCase {
   }
 }
 
+/// `terminate:` waits for the answer in a run loop of its own. The time-out is
+/// on the main queue, so a quit that Dart starts must leave that queue free
+/// (M1.14-R2).
+class QuitFromDartTests: XCTestCase {
+  func testTheTimeoutRunsWhileAQuitStartedByDartWaits() {
+    var steps: [String] = []
+    let c = TerminationCoordinator(
+      mayQuit: { _ in steps.append("ask") },  // Dart never answers.
+      flush: { _ in steps.append("flush") },
+      reply: { steps.append("quit") },
+      timeout: 0.1)
+    let ended = expectation(description: "terminate returned")
+    TerminationCoordinator.startQuit {
+      XCTAssertEqual(c.begin(), .terminateLater)
+      // As AppKit does: it waits in a run loop inside the call.
+      let end = Date(timeIntervalSinceNow: 1)
+      while !steps.contains("quit"), Date() < end {
+        RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05))
+      }
+      steps.append("terminate returned")
+      ended.fulfill()
+    }
+    XCTAssertEqual(steps, [], "Dart's call is answered before the quit starts")
+    wait(for: [ended], timeout: 3)
+    XCTAssertEqual(steps, ["ask", "quit", "terminate returned"])
+  }
+}
+
 /// A copy whose text is not readable yet when the change count moves (pbcopy
 /// declares the types first) must be retried on the next ticks, not dropped.
 class ClipboardPollerRetryTests: XCTestCase {
