@@ -775,6 +775,84 @@ class TerminationUnsavedTests: XCTestCase {
     XCTAssertTrue(
       TerminationCoordinator.clear(FlutterError(code: "error", message: nil, details: nil)))
   }
+
+  /// `cancel` sends `quitStopped`; a quit pressed from inside it must be a
+  /// new quit, with its own question.
+  func testAQuitStartedFromCancelIsANewQuit() {
+    var again: (() -> Void)?
+    let c = TerminationCoordinator(
+      mayQuit: { [unowned self] answer in
+        steps.append("ask")
+        answers.append(answer)
+      },
+      flush: { [unowned self] done in
+        steps.append("flush")
+        flushes.append(done)
+      },
+      reply: { [unowned self] in steps.append("quit") },
+      cancel: { [unowned self] in
+        steps.append("cancel")
+        let next = again
+        again = nil
+        next?()
+      },
+      timeout: 60)
+    again = { XCTAssertEqual(c.begin(), .terminateLater) }
+    _ = c.begin()
+    answer(0, false)
+    XCTAssertEqual(steps, ["ask", "cancel", "ask"])
+    answer(1, true)
+    flushed(0)
+    XCTAssertEqual(steps, ["ask", "cancel", "ask", "flush", "quit"])
+  }
+
+  func testAQuitDuringTheFlushNeitherAsksNorFlushesAgain() {
+    let c = make()
+    _ = c.begin()
+    answer(0, true)
+    XCTAssertEqual(c.begin(), .terminateLater)
+    XCTAssertEqual(steps, ["ask", "flush"])
+    flushed(0)
+    XCTAssertEqual(steps, ["ask", "flush", "quit"])
+  }
+
+  func testWithoutAQuestionTheFlushStartsAtOnce() {
+    let c = TerminationCoordinator(
+      flush: { [unowned self] done in
+        steps.append("flush")
+        done()
+      },
+      reply: { [unowned self] in steps.append("quit") },
+      cancel: { [unowned self] in steps.append("cancel") },
+      timeout: 60)
+    XCTAssertEqual(c.begin(), .terminateLater)
+    XCTAssertEqual(steps, ["flush", "quit"])
+  }
+
+  func testWithNoDartSideNothingIsAskedAndTheQuitIsImmediate() {
+    let c = TerminationCoordinator(
+      mayQuit: { [unowned self] _ in steps.append("ask") },
+      flush: nil,
+      reply: { [unowned self] in steps.append("quit") },
+      timeout: 60)
+    XCTAssertEqual(c.begin(), .terminateNow)
+    XCTAssertEqual(steps, [])
+  }
+
+  /// The timeout also runs while Dart flushes after a cancelled quit: it is
+  /// the second quit's own, not what is left of the first one's.
+  func testAFlushAfterACancelledQuitHasItsOwnTimeout() {
+    let c = make(timeout: 1)
+    _ = c.begin()
+    answer(0, false)
+    wait(0.7)
+    _ = c.begin()
+    answer(1, true)
+    wait(0.6)
+    XCTAssertEqual(steps, ["ask", "cancel", "ask", "flush"])
+    wait(0.8)
+    XCTAssertEqual(steps, ["ask", "cancel", "ask", "flush", "quit"])
+  }
 }
 
 /// A copy whose text is not readable yet when the change count moves (pbcopy
