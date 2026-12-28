@@ -3,10 +3,12 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import '../../lifecycle/quit_guard.dart';
 import '../../theme/tokens.dart';
 import '../snippet.dart';
 import '../snippet_service.dart';
 import '../snippet_shortcut.dart';
+import 'quit_dialog.dart';
 
 /// How the editor opens: empty ("New snippet"), with a snippet ("Edit
 /// snippet"), or filled in from a history item ("Save as snippet").
@@ -94,7 +96,7 @@ class _SnippetEditor extends StatefulWidget {
   State<_SnippetEditor> createState() => _SnippetEditorState();
 }
 
-class _SnippetEditorState extends State<_SnippetEditor> {
+class _SnippetEditorState extends State<_SnippetEditor> implements UnsavedWork {
   late final TextEditingController _name;
   late final TextEditingController _content;
   late final TextEditingController _shortcut;
@@ -115,6 +117,12 @@ class _SnippetEditorState extends State<_SnippetEditor> {
   Timer? _shortcutCheck;
   String? _banner;
   var _closing = false;
+
+  /// "Discard changes?" is open.
+  var _askingDiscard = false;
+
+  /// Asks this editor before a quit (M1.14).
+  QuitGuard? _quitGuard;
 
   /// Edit could not read the whole text: the content is shown read-only (its
   /// preview) and Save reads the whole text again before it saves, so a long
@@ -161,7 +169,17 @@ class _SnippetEditorState extends State<_SnippetEditor> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final guard = QuitGuardScope.maybeOf(context);
+    if (guard == _quitGuard) return;
+    _quitGuard?.unregister(this);
+    _quitGuard = guard?..register(this);
+  }
+
+  @override
   void dispose() {
+    _quitGuard?.unregister(this);
     _shortcutCheck?.cancel();
     _name.dispose();
     _content.dispose();
@@ -195,8 +213,38 @@ class _SnippetEditorState extends State<_SnippetEditor> {
       _type != _initialType ||
       _shortcut.text != _initialShortcut;
 
-  void _save() {
-    if (_closing) return;
+  @override
+  bool get hasUnsavedChanges => !_closing && _changed;
+
+  /// A quit was stopped because of this edit. "Save and quit" goes on only
+  /// once the snippet is saved; a refused save shows the editor's own message
+  /// and focuses the bad field, as Save does.
+  @override
+  Future<bool> askBeforeQuit() async {
+    if (!hasUnsavedChanges) return true;
+    // Never two dialogs: that question is already about this edit.
+    if (_askingDiscard) return false;
+    // An open type menu closes first: Save and Quit without saving close the
+    // editor, which must be on top then.
+    final editor = ModalRoute.of(context);
+    Navigator.of(context).popUntil((route) => route == editor);
+    final choice = await showQuitDialog(context);
+    if (!mounted) return false;
+    switch (choice) {
+      case QuitChoice.saveAndQuit:
+        return _save();
+      case QuitChoice.quitWithoutSaving:
+        _closing = true;
+        Navigator.of(context).pop();
+        return true;
+      case QuitChoice.keepEditing:
+        return false;
+    }
+  }
+
+  /// True if the snippet was saved (and the editor closes).
+  bool _save() {
+    if (_closing) return false;
     var content = _content.text;
     if (_contentUnread) {
       final full = widget.service.fullTextForEdit(_editing!.id);
@@ -205,7 +253,7 @@ class _SnippetEditorState extends State<_SnippetEditor> {
           _problems = const {};
           _banner = snippetOpenFailedMessage;
         });
-        return;
+        return false;
       }
       content = full;
     }
@@ -221,6 +269,7 @@ class _SnippetEditorState extends State<_SnippetEditor> {
       case SnippetSave.saved:
         _closing = true;
         Navigator.of(context).pop(r.id);
+        return true;
       case SnippetSave.invalid:
         setState(() {
           _problems = r.problems;
@@ -265,6 +314,7 @@ class _SnippetEditorState extends State<_SnippetEditor> {
           _banner = _saveFailedMessage;
         });
     }
+    return false;
   }
 
   Future<void> _cancel() async {
@@ -273,6 +323,7 @@ class _SnippetEditorState extends State<_SnippetEditor> {
       Navigator.of(context).pop();
       return;
     }
+    _askingDiscard = true;
     final discard = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -291,6 +342,7 @@ class _SnippetEditorState extends State<_SnippetEditor> {
         ],
       ),
     );
+    _askingDiscard = false;
     if (discard == true && mounted) {
       _closing = true;
       Navigator.of(context).pop();

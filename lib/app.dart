@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'history/history_service.dart';
 import 'history/ui/history_host.dart';
+import 'lifecycle/quit_guard.dart';
 import 'picker/picker_controller.dart';
 import 'picker/ui/window_root.dart';
 import 'settings/login_item.dart';
@@ -19,7 +20,12 @@ class KusungaApp extends StatelessWidget {
     this.shortcuts,
     this.loginItem,
     this.yourData,
+    this.quitGuard,
   });
+
+  /// Where the open snippet editor registers, so that a quit can ask about an
+  /// unsaved edit (M1.14).
+  final QuitGuard? quitGuard;
 
   /// Settings › Your data (M1.8, desktop).
   final YourDataSetup? yourData;
@@ -45,7 +51,7 @@ class KusungaApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
+    final app = MaterialApp(
       title: 'Kusunga',
       theme: KusungaTokens.themeData(Brightness.light),
       darkTheme: KusungaTokens.themeData(Brightness.dark),
@@ -66,5 +72,7 @@ class KusungaApp extends StatelessWidget {
               yourData: yourData,
             ),
     );
+    final guard = quitGuard;
+    return guard == null ? app : QuitGuardScope(guard: guard, child: app);
   }
 }

@@ -135,6 +135,7 @@ Future<void> main(List<String> args) async {
   runApp(
     KusungaApp(
       yourData: yourData,
+      quitGuard: quitGuard,
       loginItem: loginItem,
       history: history,
       picker: picker,
