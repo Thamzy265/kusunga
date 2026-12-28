@@ -629,6 +629,154 @@ class TerminationCoordinatorEdgeTests: XCTestCase {
   }
 }
 
+// MARK: - A quit asks before it loses an unsaved edit (M1.14)
+
+/// Cmd+Q, Dock Quit, log out, restart and shut down all pass the coordinator:
+/// Dart is asked `mayQuit` first. "No" cancels that quit (and with it the log
+/// out or shut down), and the next quit starts from the beginning.
+class TerminationUnsavedTests: XCTestCase {
+  private var steps: [String] = []
+  /// Dart's answers, one per question, to be given when the test wants.
+  private var answers: [(Bool) -> Void] = []
+  private var flushes: [() -> Void] = []
+
+  private func make(timeout: TimeInterval = 60) -> TerminationCoordinator {
+    TerminationCoordinator(
+      mayQuit: { [unowned self] answer in
+        steps.append("ask")
+        answers.append(answer)
+      },
+      flush: { [unowned self] done in
+        steps.append("flush")
+        flushes.append(done)
+      },
+      reply: { [unowned self] in steps.append("quit") },
+      cancel: { [unowned self] in steps.append("cancel") },
+      timeout: timeout)
+  }
+
+  private func answer(_ index: Int, _ clear: Bool) {
+    guard index < answers.count else { return XCTFail("Dart was not asked") }
+    answers[index](clear)
+  }
+
+  private func flushed(_ index: Int) {
+    guard index < flushes.count else { return XCTFail("Dart was not told to flush") }
+    flushes[index]()
+  }
+
+  private func wait(_ seconds: TimeInterval) {
+    let later = expectation(description: "later")
+    DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { later.fulfill() }
+    wait(for: [later], timeout: seconds + 2)
+  }
+
+  func testNothingUnsavedFlushesThenQuits() {
+    let c = make()
+    XCTAssertEqual(c.begin(), .terminateLater)
+    XCTAssertEqual(steps, ["ask"])
+    answer(0, true)
+    XCTAssertEqual(steps, ["ask", "flush"])
+    flushed(0)
+    XCTAssertEqual(steps, ["ask", "flush", "quit"])
+  }
+
+  func testAnUnsavedEditCancelsTheQuitAndNothingIsFlushed() {
+    let c = make()
+    XCTAssertEqual(c.begin(), .terminateLater)
+    answer(0, false)
+    XCTAssertEqual(steps, ["ask", "cancel"])
+  }
+
+  func testAQuitAfterACancelledOneStartsAgainAndCanQuit() {
+    let c = make()
+    _ = c.begin()
+    answer(0, false)
+    XCTAssertEqual(c.begin(), .terminateLater)
+    answer(1, false)
+    XCTAssertEqual(c.begin(), .terminateLater)
+    answer(2, true)
+    flushed(0)
+    XCTAssertEqual(steps, ["ask", "cancel", "ask", "cancel", "ask", "flush", "quit"])
+  }
+
+  func testNoAnswerToTheQuestionQuitsAtTheTimeout() {
+    let c = make(timeout: 0.05)
+    _ = c.begin()
+    wait(0.3)
+    XCTAssertEqual(steps, ["ask", "quit"])
+    // Too late: AppKit already has its answer.
+    answer(0, false)
+    answer(0, true)
+    XCTAssertEqual(steps, ["ask", "quit"])
+  }
+
+  func testOneTimeoutCoversTheQuestionAndTheFlush() {
+    let c = make(timeout: 0.1)
+    _ = c.begin()
+    answer(0, true)
+    wait(0.4)
+    XCTAssertEqual(steps, ["ask", "flush", "quit"])
+  }
+
+  func testTheTimeoutOfACancelledQuitDoesNotTouchTheNextOne() {
+    let c = make(timeout: 2)
+    _ = c.begin()
+    answer(0, false)
+    wait(1)
+    _ = c.begin()
+    // The first quit's timeout passes; the second one has 0.7 s left.
+    wait(1.3)
+    XCTAssertEqual(steps, ["ask", "cancel", "ask"])
+    answer(1, false)
+    wait(1)
+    XCTAssertEqual(steps, ["ask", "cancel", "ask", "cancel"])
+  }
+
+  func testAStaleAnswerFromACancelledQuitIsIgnored() {
+    let c = make()
+    _ = c.begin()
+    answer(0, false)
+    answer(0, false)
+    XCTAssertEqual(steps, ["ask", "cancel"], "one reply for one quit")
+    _ = c.begin()
+    answer(0, true)
+    answer(0, false)
+    XCTAssertEqual(steps, ["ask", "cancel", "ask"])
+    answer(1, true)
+    XCTAssertEqual(steps, ["ask", "cancel", "ask", "flush"])
+  }
+
+  func testASecondAnswerToTheSameQuestionIsIgnored() {
+    let c = make()
+    _ = c.begin()
+    answer(0, true)
+    answer(0, true)
+    answer(0, false)
+    XCTAssertEqual(steps, ["ask", "flush"])
+    flushed(0)
+    flushed(0)
+    XCTAssertEqual(steps, ["ask", "flush", "quit"])
+  }
+
+  func testASecondQuitWhileDartIsAskedDoesNotAskAgain() {
+    let c = make()
+    _ = c.begin()
+    XCTAssertEqual(c.begin(), .terminateLater)
+    answer(0, false)
+    XCTAssertEqual(steps, ["ask", "cancel"])
+  }
+
+  func testOnlyAClearNoFromDartStopsAQuit() {
+    XCTAssertFalse(TerminationCoordinator.clear(false))
+    XCTAssertTrue(TerminationCoordinator.clear(true))
+    XCTAssertTrue(TerminationCoordinator.clear(nil))
+    XCTAssertTrue(TerminationCoordinator.clear(FlutterMethodNotImplemented))
+    XCTAssertTrue(
+      TerminationCoordinator.clear(FlutterError(code: "error", message: nil, details: nil)))
+  }
+}
+
 /// A copy whose text is not readable yet when the change count moves (pbcopy
 /// declares the types first) must be retried on the next ticks, not dropped.
 class ClipboardPollerRetryTests: XCTestCase {

@@ -14,7 +14,9 @@ import FlutterMacOS
 ///    ignore list, and 0, -1 or an end time in ms; the watcher checks both
 ///    before reading a copy, ADR 0005; each answers true).
 ///  - method `com.wnasoni.kusunga/lifecycle`: Dart calls `quit`;
-///    native calls `flush` and waits for the answer before quitting.
+///    native calls `mayQuit` (false: an edit is unsaved, so the quit is
+///    cancelled and `quitStopped` follows) and `flush`, and waits for the
+///    answers before quitting.
 final class ClipboardBridge: NSObject, FlutterStreamHandler {
   static let shared = ClipboardBridge()
 
