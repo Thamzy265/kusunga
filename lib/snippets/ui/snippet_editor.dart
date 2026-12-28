@@ -365,21 +365,30 @@ class _SnippetEditorState extends State<_SnippetEditor> implements UnsavedWork {
     if (!_changed) return _close();
     final discard = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Discard changes?'),
-        content: const Text("Your changes to this snippet won't be saved."),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Discard'),
-          ),
-          TextButton(
-            autofocus: true,
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Keep editing'),
-          ),
-        ],
-      ),
+      builder: (context) {
+        // Answered once, as in the quit question.
+        void close(bool discard) {
+          if (ModalRoute.of(context)!.isCurrent) {
+            Navigator.of(context).pop(discard);
+          }
+        }
+
+        return AlertDialog(
+          title: const Text('Discard changes?'),
+          content: const Text("Your changes to this snippet won't be saved."),
+          actions: [
+            TextButton(
+              onPressed: () => close(true),
+              child: const Text('Discard'),
+            ),
+            TextButton(
+              autofocus: true,
+              onPressed: () => close(false),
+              child: const Text('Keep editing'),
+            ),
+          ],
+        );
+      },
     );
     if (discard == true && mounted) _close();
   }
@@ -688,6 +697,23 @@ class _SnippetEditorState extends State<_SnippetEditor> implements UnsavedWork {
   }
 }
 
+/// A type in the menu. It is picked once: a second press before the next
+/// frame, or one after a quit has closed the menu, would close the editor or
+/// the quit question instead (R1).
+class _TypeItem extends PopupMenuItem<SnippetType> {
+  const _TypeItem({super.value, super.child});
+
+  @override
+  PopupMenuItemState<SnippetType, _TypeItem> createState() => _TypeItemState();
+}
+
+class _TypeItemState extends PopupMenuItemState<SnippetType, _TypeItem> {
+  @override
+  void handleTap() {
+    if (ModalRoute.of(context)!.isCurrent) super.handleTap();
+  }
+}
+
 /// The type: a button that opens a menu of the five types. Up and Down
 /// change the value while it has focus (UI spec, "Type field").
 class _TypeField extends StatefulWidget {
@@ -741,7 +767,7 @@ class _TypeFieldState extends State<_TypeField> {
       initialValue: widget.value,
       items: [
         for (final type in SnippetType.values)
-          PopupMenuItem(value: type, child: Text(type.label)),
+          _TypeItem(value: type, child: Text(type.label)),
       ],
     );
     if (picked != null && picked != widget.value) widget.onChanged(picked);

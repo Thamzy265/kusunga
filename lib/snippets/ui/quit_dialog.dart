@@ -20,7 +20,12 @@ class _QuitDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    void close(QuitChoice choice) => Navigator.of(context).pop(choice);
+    // Answered once: a second press before the next frame would close what is
+    // under the question (R1).
+    void close(QuitChoice choice) {
+      if (ModalRoute.of(context)!.isCurrent) Navigator.of(context).pop(choice);
+    }
+
     Widget button(
       String id,
       String label,

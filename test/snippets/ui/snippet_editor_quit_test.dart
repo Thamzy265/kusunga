@@ -4,6 +4,7 @@
 // controller and quit flow run here; only the native side is a fake.
 import 'dart:async';
 
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kusunga/app.dart';
@@ -798,6 +799,104 @@ void main() {
       expect(find.text('Address'), findsOneWidget, reason: 'the type field');
       await expectEditorWorks(tester);
       expect(history.snippets.items.single.type, SnippetType.address);
+    });
+
+    // A screen reader presses a control as the last frame showed it, wherever
+    // the keyboard is.
+    group('a screen reader presses', () {
+      Future<void> say(WidgetTester tester, String label) async {
+        tester.semantics.tap(
+          find.semantics.byPredicate(
+            (node) =>
+                node.label == label &&
+                node.getSemanticsData().hasAction(SemanticsAction.tap),
+          ),
+        );
+        await tester.idle();
+      }
+
+      final mac = TargetPlatformVariant.only(TargetPlatform.macOS);
+
+      testWidgets('Keep editing twice in the quit question: the editor stays '
+          'and works', (tester) async {
+        final handle = tester.ensureSemantics();
+        await startEdit(tester);
+        await askToQuit(tester);
+        await say(tester, _keep);
+        await say(tester, _keep);
+        await tester.pumpAndSettle();
+        await expectEditorWorks(tester);
+        handle.dispose();
+      }, variant: mac);
+
+      testWidgets('Quit without saving twice: only the editor closes', (
+        tester,
+      ) async {
+        final handle = tester.ensureSemantics();
+        await startEdit(tester);
+        await askToQuit(tester);
+        await say(tester, _quitWithout);
+        await say(tester, _quitWithout);
+        await tester.pumpAndSettle();
+        expectMainWindow(tester);
+        expect(steps, ['show window', ..._quitSteps]);
+        handle.dispose();
+      }, variant: mac);
+
+      testWidgets('Discard twice: only the editor closes', (tester) async {
+        final handle = tester.ensureSemantics();
+        await startEdit(tester);
+        await esc(tester);
+        await tester.pumpAndSettle();
+        await say(tester, 'Discard');
+        await say(tester, 'Discard');
+        await tester.pumpAndSettle();
+        expectMainWindow(tester);
+        handle.dispose();
+      }, variant: mac);
+
+      testWidgets('Keep editing twice in "Discard changes?": the editor stays '
+          'and works', (tester) async {
+        final handle = tester.ensureSemantics();
+        await startEdit(tester);
+        await esc(tester);
+        await tester.pumpAndSettle();
+        await say(tester, _keep);
+        await say(tester, _keep);
+        await tester.pumpAndSettle();
+        await expectEditorWorks(tester);
+        handle.dispose();
+      }, variant: mac);
+
+      testWidgets('a type twice: it is picked once, and the editor works', (
+        tester,
+      ) async {
+        final handle = tester.ensureSemantics();
+        await startEdit(tester);
+        await tester.tap(hook('snippet-editor-type'));
+        await tester.pumpAndSettle();
+        await say(tester, 'Address');
+        await say(tester, 'Address');
+        await tester.pumpAndSettle();
+        await expectEditorWorks(tester);
+        expect(history.snippets.items.single.type, SnippetType.address);
+        handle.dispose();
+      }, variant: mac);
+
+      testWidgets('a type after a quit has closed the menu: it does not answer '
+          'the question', (tester) async {
+        final handle = tester.ensureSemantics();
+        await startEdit(tester);
+        await tester.tap(hook('snippet-editor-type'));
+        await tester.pumpAndSettle();
+        await quitWithoutFrame(tester);
+        await say(tester, 'Address');
+        await tester.pumpAndSettle();
+        expectOnlyTheQuestion(tester);
+        await choose(tester, _keep);
+        await expectEditorWorks(tester);
+        handle.dispose();
+      }, variant: mac);
     });
 
     for (final (label, choice, saved) in [
