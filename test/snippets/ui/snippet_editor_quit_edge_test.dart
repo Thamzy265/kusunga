@@ -335,7 +335,7 @@ void main() {
 
   testWidgets('the whole text could not be read: Save and quit does not save '
       'the preview; once readable it saves the whole text', (tester) async {
-    final long = 'long ${'x' * 400} end';
+    final long = 'long ${'x' * 5000} end';
     history.snippets.save(
       id: id,
       name: 'Mobile',
@@ -344,6 +344,7 @@ void main() {
       shortcut: ';mob',
     );
     await showApp(tester);
+    expect(history.snippets.items.single.preview, isNot(long));
     store.unreadable = true;
     await openEdit(tester);
     await type(tester, 'name', 'Renamed');
@@ -484,6 +485,19 @@ void main() {
     await askToQuit(tester);
     expect(find.text(_title), findsOneWidget);
     expect(steps, ['show window']);
+  });
+
+  testWidgets('an editor removed from outside is forgotten: the next quit '
+      'goes on with no question', (tester) async {
+    await showApp(tester);
+    await openEdit(tester);
+    await type(tester, 'content', _secret);
+    tester.state<NavigatorState>(find.byType(Navigator).first).pop();
+    await tester.pumpAndSettle();
+    expect(hook('snippet-editor'), findsNothing);
+    await askToQuit(tester);
+    expect(steps, _quitSteps);
+    expect(printed, isEmpty);
   });
 
   testWidgets('a double click on "Quit without saving" quits once and pops '

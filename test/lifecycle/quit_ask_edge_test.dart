@@ -39,11 +39,13 @@ void main() {
   late QuitFlow flow;
   late Future<bool> Function() show;
   Object? quitError;
+  Future<void>? trayStops;
 
   setUp(() {
     steps = [];
     logs = [];
     quitError = null;
+    trayStops = null;
     show = () async => true;
     final old = debugPrint;
     debugPrint = (message, {wrapWidth}) => logs.add(message ?? '');
@@ -58,7 +60,10 @@ void main() {
     flow = QuitFlow(
       lifecycle: AppLifecycle(),
       closeHistory: () async => steps.add('close history'),
-      stopTray: () async => steps.add('stop tray'),
+      stopTray: () async {
+        steps.add('stop tray');
+        await trayStops;
+      },
       stopWindow: () async => steps.add('stop window'),
       guard: QuitGuard()..register(work),
       showWindow: () {
@@ -190,6 +195,20 @@ void main() {
     await native('flush');
     await native('flush');
     expect(steps.where((s) => s == 'close history'), hasLength(1));
+  });
+
+  test('a native quit while a quit that never asks is still stopping the tray '
+      'is let through', () async {
+    // The history is not closed yet, so only the started quit says so.
+    final tray = Completer<void>();
+    trayStops = tray.future;
+    unawaited(flow.quitNow());
+    await pumpEventQueue();
+    expect(steps, ['stop tray']);
+    expect(await native('mayQuit'), isTrue);
+    tray.complete();
+    await pumpEventQueue();
+    expect(steps, _tornDown);
   });
 
   test(
