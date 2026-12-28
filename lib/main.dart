@@ -16,6 +16,7 @@ import 'history/open_app_history.dart';
 import 'history/windows_key_store.dart';
 import 'lifecycle/app_lifecycle.dart';
 import 'lifecycle/quit_flow.dart';
+import 'lifecycle/quit_guard.dart';
 import 'log/app_log.dart';
 import 'log/unified_log.dart';
 import 'picker/channel_picker_port.dart';
@@ -129,6 +130,8 @@ Future<void> main(List<String> args) async {
           },
         )
       : null;
+  // The open snippet editor registers here, so a quit can ask first (M1.14).
+  final quitGuard = QuitGuard();
   runApp(
     KusungaApp(
       yourData: yourData,
@@ -153,8 +156,12 @@ Future<void> main(List<String> args) async {
     closeHistory: handle.close,
     stopTray: () => tray.dispose(),
     stopWindow: () => window.dispose(),
+    guard: quitGuard,
+    // The same step as the tray's "Open Kusunga".
+    showWindow: () => window.openFromTray(picker.prepareManageWindow),
   )..listenForNativeFlush();
-  quitApp = () => quit.quitFromTray().catchError((Object _) {});
+  // Delete everything has removed the data: its quit never asks.
+  quitApp = () => quit.quitNow().catchError((Object _) {});
   tray = TrayService(
     port: TrayManagerPort(),
     iconPath: defaultTargetPlatform == TargetPlatform.windows

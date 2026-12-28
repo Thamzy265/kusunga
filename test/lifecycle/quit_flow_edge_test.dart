@@ -12,6 +12,7 @@ import 'package:kusunga/history/memory_history_store.dart';
 import 'package:kusunga/history/sqlite_history_store.dart';
 import 'package:kusunga/lifecycle/app_lifecycle.dart';
 import 'package:kusunga/lifecycle/quit_flow.dart';
+import 'package:kusunga/lifecycle/quit_guard.dart';
 import 'package:kusunga/log/app_log.dart';
 
 import '../support/fakes.dart';
@@ -42,6 +43,8 @@ void main() {
         },
     stopTray: stopTray ?? () async => steps.add('stop tray'),
     stopWindow: stopWindow ?? () async => steps.add('stop window'),
+    guard: QuitGuard(),
+    showWindow: () async => true,
   );
 
   setUp(() {
