@@ -138,10 +138,17 @@ class _SnippetEditorState extends State<_SnippetEditor> implements UnsavedWork {
   String? _shortcutError;
   Timer? _shortcutCheck;
   String? _banner;
-  var _closing = false;
 
-  /// "Discard changes?" is open.
-  var _askingDiscard = false;
+  /// The editor's own route. What the editor may do is asked of it, never
+  /// kept in a flag: a route that has just been pushed or popped changes this
+  /// at once, but the keys follow only in the next frame, and a flag could
+  /// stay set on an editor that is still open (R1).
+  late ModalRoute<int> _route;
+
+  /// Nothing is open over the editor and it is not closing. The editor's own
+  /// keys and buttons do nothing otherwise: they still arrive for a moment
+  /// after a question or the type menu has opened, or the editor has closed.
+  bool get _onTop => _route.isCurrent;
 
   /// Asks this editor before a quit (M1.14).
   QuitGuard? _quitGuard;
@@ -193,6 +200,7 @@ class _SnippetEditorState extends State<_SnippetEditor> implements UnsavedWork {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _route = ModalRoute.of<int>(context)!;
     final guard = QuitGuardScope.maybeOf(context);
     if (guard == _quitGuard) return;
     _quitGuard?.unregister(this);
@@ -236,7 +244,7 @@ class _SnippetEditorState extends State<_SnippetEditor> implements UnsavedWork {
       _shortcut.text != _initialShortcut;
 
   @override
-  bool get hasUnsavedChanges => !_closing && _changed;
+  bool get hasUnsavedChanges => _route.isActive && _changed;
 
   /// A quit was stopped because of this edit. "Save and quit" goes on only
   /// once the snippet is saved; a refused save shows the editor's own message
@@ -244,29 +252,42 @@ class _SnippetEditorState extends State<_SnippetEditor> implements UnsavedWork {
   @override
   Future<bool> askBeforeQuit() async {
     if (!hasUnsavedChanges) return true;
-    // Never two dialogs: that question is already about this edit.
-    if (_askingDiscard) return false;
-    // An open type menu closes first: Save and Quit without saving close the
-    // editor, which must be on top then.
-    final editor = ModalRoute.of(context);
-    Navigator.of(context).popUntil((route) => route == editor);
+    // An open type menu closes first. A dialog stays: never two of them, and
+    // that question is already about this edit.
+    Navigator.of(
+      context,
+    ).popUntil((route) => route == _route || route is DialogRoute);
+    if (!_onTop) return false;
     final choice = await showQuitDialog(context);
     if (!mounted) return false;
     switch (choice) {
       case QuitChoice.saveAndQuit:
-        return _save();
+        return _saveAndClose();
       case QuitChoice.quitWithoutSaving:
-        _closing = true;
-        Navigator.of(context).pop();
+        _close();
         return true;
       case QuitChoice.keepEditing:
         return false;
     }
   }
 
+  /// Closes the editor and nothing else, whatever is on top of it.
+  void _close([int? savedId]) {
+    if (_onTop) {
+      Navigator.of(context).pop(savedId);
+    } else if (_route.isActive) {
+      Navigator.of(context).removeRoute(_route, savedId);
+    }
+  }
+
+  /// The Save button and its keys.
+  void _save() {
+    if (_onTop) _saveAndClose();
+  }
+
   /// True if the snippet was saved (and the editor closes).
-  bool _save() {
-    if (_closing) return false;
+  bool _saveAndClose() {
+    if (!_route.isActive) return false;
     var content = _content.text;
     if (_contentUnread) {
       final full = widget.service.fullTextForEdit(_editing!.id);
@@ -289,8 +310,7 @@ class _SnippetEditorState extends State<_SnippetEditor> implements UnsavedWork {
     );
     switch (r.outcome) {
       case SnippetSave.saved:
-        _closing = true;
-        Navigator.of(context).pop(r.id);
+        _close(r.id);
         return true;
       case SnippetSave.invalid:
         setState(() {
@@ -339,13 +359,10 @@ class _SnippetEditorState extends State<_SnippetEditor> implements UnsavedWork {
     return false;
   }
 
+  /// The Cancel button, Esc and every other way back.
   Future<void> _cancel() async {
-    if (!_changed) {
-      _closing = true;
-      Navigator.of(context).pop();
-      return;
-    }
-    _askingDiscard = true;
+    if (!_onTop) return;
+    if (!_changed) return _close();
     final discard = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -364,11 +381,7 @@ class _SnippetEditorState extends State<_SnippetEditor> implements UnsavedWork {
         ],
       ),
     );
-    _askingDiscard = false;
-    if (discard == true && mounted) {
-      _closing = true;
-      Navigator.of(context).pop();
-    }
+    if (discard == true && mounted) _close();
   }
 
   static final _breaks = RegExp('\r\n|[\r\n\u2028\u2029]');
@@ -710,6 +723,9 @@ class _TypeFieldState extends State<_TypeField> {
   }
 
   Future<void> _open() async {
+    // A question or this menu has just opened, or the editor has just closed:
+    // the key was still on its way here (R1).
+    if (!ModalRoute.of(context)!.isCurrent) return;
     final box = context.findRenderObject()! as RenderBox;
     final overlay =
         Overlay.of(context).context.findRenderObject()! as RenderBox;

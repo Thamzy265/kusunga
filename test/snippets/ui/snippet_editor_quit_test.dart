@@ -15,6 +15,7 @@ import 'package:kusunga/lifecycle/quit_guard.dart';
 import 'package:kusunga/log/app_log.dart';
 import 'package:kusunga/picker/picker_controller.dart';
 import 'package:kusunga/snippets/snippet.dart';
+import 'package:kusunga/snippets/ui/quit_dialog.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../picker/fake_picker_port.dart';
@@ -409,4 +410,451 @@ void main() {
       }
     });
   }
+
+  // Finding R1: a route that has just been pushed or popped takes or gives
+  // back the keyboard only in the next frame. Until then the keys still go to
+  // whatever had them before, so nothing may assume that it is on top.
+  group('before the next frame', () {
+    const discardTitle = 'Discard changes?';
+    const edited = '07700 900999';
+    const later = '07700 900555';
+
+    /// Starts a quit and runs it as far as it gets without a frame.
+    Future<void> quitWithoutFrame(WidgetTester tester) async {
+      unawaited(quit.quitFromTray());
+      await tester.idle();
+    }
+
+    Future<void> press(
+      WidgetTester tester,
+      LogicalKeyboardKey key, {
+      LogicalKeyboardKey? holding,
+    }) async {
+      if (holding != null) await tester.sendKeyDownEvent(holding);
+      await tester.sendKeyEvent(key);
+      if (holding != null) await tester.sendKeyUpEvent(holding);
+      await tester.idle();
+    }
+
+    Future<void> esc(WidgetTester tester) =>
+        press(tester, LogicalKeyboardKey.escape);
+    Future<void> enter(WidgetTester tester) =>
+        press(tester, LogicalKeyboardKey.enter);
+    Future<void> cmdEnter(WidgetTester tester) => press(
+      tester,
+      LogicalKeyboardKey.enter,
+      holding: LogicalKeyboardKey.metaLeft,
+    );
+
+    /// Gives the keyboard to the control behind [id].
+    Future<void> focusOn(WidgetTester tester, Finder target) async {
+      Focus.of(tester.element(target)).requestFocus();
+      await tester.pump();
+    }
+
+    Future<void> focusButton(WidgetTester tester, String label) =>
+        focusOn(tester, find.text(label).last);
+
+    Future<void> focusType(WidgetTester tester) => focusOn(
+      tester,
+      find
+          .descendant(
+            of: hook('snippet-editor-type'),
+            matching: find.byType(MouseRegion),
+          )
+          .first,
+    );
+
+    Future<void> startEdit(WidgetTester tester) async {
+      await showApp(tester);
+      await openEdit(tester);
+      await type(tester, 'content', edited);
+    }
+
+    /// Exactly the quit question is open over the editor, nothing was saved
+    /// and nothing was torn down.
+    void expectOnlyTheQuestion(WidgetTester tester) {
+      expect(tester.takeException(), isNull);
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.text(_title), findsOneWidget);
+      expect(find.text('Address'), findsNothing);
+      expect(hook('snippet-editor'), findsOneWidget);
+      expect(textIn(tester, 'content'), edited);
+      expect(history.snippets.textOf(id), '07700 900123');
+      expect(steps.toSet(), {'show window'});
+    }
+
+    /// The editor is alone and works: a quit asks about text typed from now
+    /// on, and Save saves it.
+    Future<void> expectEditorWorks(WidgetTester tester) async {
+      expect(tester.takeException(), isNull);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(hook('snippet-editor'), findsOneWidget);
+      await type(tester, 'content', later);
+      steps.clear();
+      await askToQuit(tester);
+      expect(steps, ['show window']);
+      expect(find.text(_title), findsOneWidget);
+      await choose(tester, _keep);
+      await tester.tap(hook('snippet-editor-save'));
+      await tester.pumpAndSettle();
+      expect(hook('snippet-editor'), findsNothing);
+      expect(history.snippets.textOf(id), later);
+    }
+
+    void expectMainWindow(WidgetTester tester) {
+      expect(tester.takeException(), isNull);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(hook('snippet-editor'), findsNothing);
+      expect(hook('main-tab-snippets').hitTestable(), findsOneWidget);
+    }
+
+    for (final (label, key, holding) in [
+      ('Esc', LogicalKeyboardKey.escape, null),
+      ('Cmd+Enter', LogicalKeyboardKey.enter, LogicalKeyboardKey.metaLeft),
+      ('Ctrl+Enter', LogicalKeyboardKey.enter, LogicalKeyboardKey.controlLeft),
+      (
+        'Cmd+numpad Enter',
+        LogicalKeyboardKey.numpadEnter,
+        LogicalKeyboardKey.metaLeft,
+      ),
+    ]) {
+      testWidgets('a quit, then $label: only the quit question is open, and '
+          'the editor still works after Keep editing', (tester) async {
+        await startEdit(tester);
+        await quitWithoutFrame(tester);
+        await press(tester, key, holding: holding);
+        await tester.pumpAndSettle();
+        expectOnlyTheQuestion(tester);
+        await choose(tester, _keep);
+        await expectEditorWorks(tester);
+      });
+
+      testWidgets('a quit, then $label: Save and quit still saves and quits', (
+        tester,
+      ) async {
+        await startEdit(tester);
+        await quitWithoutFrame(tester);
+        await press(tester, key, holding: holding);
+        await tester.pumpAndSettle();
+        expectOnlyTheQuestion(tester);
+        await choose(tester, _saveAndQuit);
+        expect(tester.takeException(), isNull);
+        expect(history.snippets.textOf(id), edited);
+        expect(steps, ['show window', ..._quitSteps]);
+      });
+    }
+
+    for (final label in ['Cancel', 'Save']) {
+      testWidgets('a quit, then Enter on the $label button does nothing', (
+        tester,
+      ) async {
+        await startEdit(tester);
+        await focusButton(tester, label);
+        await quitWithoutFrame(tester);
+        await enter(tester);
+        await tester.pumpAndSettle();
+        expectOnlyTheQuestion(tester);
+        await choose(tester, _keep);
+        await expectEditorWorks(tester);
+      });
+    }
+
+    testWidgets('a quit, then Enter on the type field opens no menu over the '
+        'question', (tester) async {
+      await startEdit(tester);
+      await focusType(tester);
+      await quitWithoutFrame(tester);
+      await enter(tester);
+      await tester.pumpAndSettle();
+      expectOnlyTheQuestion(tester);
+      expect(keepHasFocus(), isTrue);
+    });
+
+    testWidgets('a quit with the type menu open, then Enter in the menu does '
+        'not answer the question', (tester) async {
+      await startEdit(tester);
+      await focusType(tester);
+      await enter(tester);
+      await tester.pumpAndSettle();
+      expect(find.text('Address'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      await quitWithoutFrame(tester);
+      await enter(tester);
+      await tester.pumpAndSettle();
+      expectOnlyTheQuestion(tester);
+      await choose(tester, _keep);
+      await expectEditorWorks(tester);
+    });
+
+    for (final (label, keep) in [('Enter', enter), ('Esc', esc)]) {
+      testWidgets('$label keeps editing, then Enter again: the editor stays '
+          'and works', (tester) async {
+        await startEdit(tester);
+        await askToQuit(tester);
+        await keep(tester);
+        await enter(tester);
+        await tester.pumpAndSettle();
+        await expectEditorWorks(tester);
+      });
+    }
+
+    for (final label in [_quitWithout, _saveAndQuit]) {
+      testWidgets('$label, then Enter and Esc again: quits once and closes '
+          'nothing else', (tester) async {
+        await startEdit(tester);
+        await askToQuit(tester);
+        await focusButton(tester, label);
+        await enter(tester);
+        await enter(tester);
+        await esc(tester);
+        await tester.pumpAndSettle();
+        expectMainWindow(tester);
+        expect(steps, ['show window', ..._quitSteps]);
+        expect(
+          history.snippets.textOf(id),
+          label == _saveAndQuit ? edited : '07700 900123',
+        );
+      });
+    }
+
+    testWidgets('a refused Save and quit, then Enter again: the editor stays '
+        'and works', (tester) async {
+      await startEdit(tester);
+      await type(tester, 'name', '');
+      await askToQuit(tester);
+      await focusButton(tester, _saveAndQuit);
+      await enter(tester);
+      await enter(tester);
+      await tester.pumpAndSettle();
+      expect(find.text('Enter a name.'), findsOneWidget);
+      await type(tester, 'name', 'Mobile');
+      await expectEditorWorks(tester);
+    });
+
+    for (final (label, again) in [('Esc', esc), ('Cmd+Enter', cmdEnter)]) {
+      testWidgets('Esc, then $label: one "Discard changes?", nothing saved, '
+          'and the editor works after Keep editing', (tester) async {
+        await startEdit(tester);
+        await esc(tester);
+        await again(tester);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text(discardTitle), findsOneWidget);
+        expect(history.snippets.textOf(id), '07700 900123');
+        await choose(tester, _keep);
+        await expectEditorWorks(tester);
+      });
+    }
+
+    testWidgets('Esc, then a quit: "Discard changes?" stays alone and the '
+        'quit stops', (tester) async {
+      await startEdit(tester);
+      await esc(tester);
+      await quitWithoutFrame(tester);
+      await tester.pumpAndSettle();
+      expect(find.text(discardTitle), findsOneWidget);
+      expect(find.text(_title), findsNothing);
+      expect(steps, ['show window']);
+      await choose(tester, _keep);
+      await expectEditorWorks(tester);
+    });
+
+    testWidgets('two quits: one question', (tester) async {
+      await startEdit(tester);
+      await quitWithoutFrame(tester);
+      await quitWithoutFrame(tester);
+      await tester.pumpAndSettle();
+      expectOnlyTheQuestion(tester);
+      expect(steps, ['show window', 'show window']);
+      await choose(tester, _keep);
+      await expectEditorWorks(tester);
+    });
+
+    testWidgets('Keep editing, then a quit: it asks again, once', (
+      tester,
+    ) async {
+      await startEdit(tester);
+      await askToQuit(tester);
+      await enter(tester);
+      await quitWithoutFrame(tester);
+      await tester.pumpAndSettle();
+      expectOnlyTheQuestion(tester);
+      await choose(tester, _keep);
+      await expectEditorWorks(tester);
+    });
+
+    testWidgets('Discard, then Enter again: closes the editor and nothing '
+        'else', (tester) async {
+      await startEdit(tester);
+      await esc(tester);
+      await tester.pumpAndSettle();
+      await focusButton(tester, 'Discard');
+      await enter(tester);
+      await enter(tester);
+      await tester.pumpAndSettle();
+      expectMainWindow(tester);
+      expect(history.snippets.textOf(id), '07700 900123');
+    });
+
+    testWidgets('Keep editing in "Discard changes?", then Enter again: the '
+        'editor stays and works', (tester) async {
+      await startEdit(tester);
+      await esc(tester);
+      await tester.pumpAndSettle();
+      await enter(tester);
+      await enter(tester);
+      await tester.pumpAndSettle();
+      await expectEditorWorks(tester);
+    });
+
+    testWidgets('Discard, then a quit: quits with no question', (tester) async {
+      await startEdit(tester);
+      await esc(tester);
+      await tester.pumpAndSettle();
+      await focusButton(tester, 'Discard');
+      await enter(tester);
+      await quitWithoutFrame(tester);
+      await tester.pumpAndSettle();
+      expectMainWindow(tester);
+      expect(steps, _quitSteps);
+    });
+
+    testWidgets('Esc twice with nothing changed closes the editor and nothing '
+        'else', (tester) async {
+      await showApp(tester);
+      await openEdit(tester);
+      await esc(tester);
+      await esc(tester);
+      await tester.pumpAndSettle();
+      expectMainWindow(tester);
+    });
+
+    for (final (label, again) in [('Esc', esc), ('Cmd+Enter', cmdEnter)]) {
+      testWidgets('Cmd+Enter, then $label: saved once, and only the editor '
+          'closes', (tester) async {
+        await startEdit(tester);
+        await cmdEnter(tester);
+        await again(tester);
+        await tester.pumpAndSettle();
+        expectMainWindow(tester);
+        expect(history.snippets.textOf(id), edited);
+      });
+    }
+
+    for (final (label, change, close) in [
+      ('Save', true, cmdEnter),
+      ('Cancel with nothing changed', false, esc),
+    ]) {
+      testWidgets('$label, then a quit: quits with no question', (
+        tester,
+      ) async {
+        await showApp(tester);
+        await openEdit(tester);
+        if (change) await type(tester, 'content', edited);
+        await close(tester);
+        await quitWithoutFrame(tester);
+        await tester.pumpAndSettle();
+        expectMainWindow(tester);
+        expect(steps, _quitSteps);
+        expect(history.snippets.textOf(id), change ? edited : '07700 900123');
+      });
+    }
+
+    for (final (label, next) in [('Esc', esc), ('Cmd+Enter', cmdEnter)]) {
+      for (final change in [true, false]) {
+        testWidgets('Enter on the type field, then $label '
+            '(${change ? 'an edit' : 'nothing changed'}): only the menu is '
+            'open, and the editor works', (tester) async {
+          await showApp(tester);
+          await openEdit(tester);
+          if (change) await type(tester, 'content', edited);
+          await focusType(tester);
+          await enter(tester);
+          await next(tester);
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(find.text('Address'), findsOneWidget);
+          expect(find.byType(AlertDialog), findsNothing);
+          expect(history.snippets.textOf(id), '07700 900123');
+          await esc(tester);
+          await tester.pumpAndSettle();
+          expect(find.text('Address'), findsNothing);
+          await expectEditorWorks(tester);
+        });
+      }
+    }
+
+    testWidgets('Enter twice on the type field opens one menu', (tester) async {
+      await startEdit(tester);
+      await focusType(tester);
+      await enter(tester);
+      await enter(tester);
+      await tester.pumpAndSettle();
+      expect(find.text('Address'), findsOneWidget);
+      await tester.tap(find.text('Address'));
+      await tester.pumpAndSettle();
+      expect(find.text('Address'), findsOneWidget, reason: 'the type field');
+      await expectEditorWorks(tester);
+      expect(history.snippets.items.single.type, SnippetType.address);
+    });
+
+    for (final (label, choice, saved) in [
+      ('Save and quit', QuitChoice.saveAndQuit, edited),
+      ('Quit without saving', QuitChoice.quitWithoutSaving, '07700 900123'),
+    ]) {
+      testWidgets('$label with something else on top closes the editor, not '
+          'what is on top', (tester) async {
+        await startEdit(tester);
+        await askToQuit(tester);
+        final question = ModalRoute.of(tester.element(find.text(_title)))!;
+        unawaited(
+          question.navigator!.push(
+            MaterialPageRoute<void>(builder: (_) => const Text('on top')),
+          ),
+        );
+        await tester.pumpAndSettle();
+        question.navigator!.removeRoute(question, choice);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('on top'), findsOneWidget);
+        expect(
+          find.byWidgetPredicate(
+            (w) =>
+                w is Semantics && w.properties.identifier == 'snippet-editor',
+            skipOffstage: false,
+          ),
+          findsNothing,
+        );
+        expect(history.snippets.textOf(id), saved);
+        expect(steps, ['show window', ..._quitSteps]);
+      });
+    }
+
+    testWidgets('the quit question is removed from outside: the editor works', (
+      tester,
+    ) async {
+      await startEdit(tester);
+      await askToQuit(tester);
+      final question = ModalRoute.of(tester.element(find.text(_title)))!;
+      question.navigator!.removeRoute(question);
+      await tester.pumpAndSettle();
+      await expectEditorWorks(tester);
+    });
+
+    testWidgets('the editor is removed from under the quit question: Save and '
+        'quit closes nothing else, and does not quit', (tester) async {
+      await startEdit(tester);
+      await askToQuit(tester);
+      final editor = ModalRoute.of(tester.element(hook('snippet-editor')))!;
+      await focusButton(tester, _saveAndQuit);
+      editor.navigator!.removeRoute(editor);
+      await enter(tester);
+      await tester.pumpAndSettle();
+      expectMainWindow(tester);
+      expect(history.snippets.textOf(id), '07700 900123');
+      expect(steps, ['show window']);
+    });
+  });
 }
