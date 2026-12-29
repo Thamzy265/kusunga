@@ -3,10 +3,12 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import '../../lifecycle/quit_guard.dart';
 import '../../theme/tokens.dart';
 import '../snippet.dart';
 import '../snippet_service.dart';
 import '../snippet_shortcut.dart';
+import 'quit_dialog.dart';
 
 /// How the editor opens: empty ("New snippet"), with a snippet ("Edit
 /// snippet"), or filled in from a history item ("Save as snippet").
@@ -71,18 +73,40 @@ String _issueText(ShortcutIssue issue, String mine) => switch (issue.problem) {
 
 final _allLetters = RegExp(r'^\p{L}+$', unicode: true);
 
+/// The editor last opened on each navigator. Whether it is still open is
+/// asked of its route, not kept in a flag: however the editor closes, even
+/// removed from outside or with the whole navigator, the next one can open.
+final _openEditors = Expando<Route<dynamic>>('snippet editor');
+const _editorRoute = RouteSettings(name: 'snippet editor');
+
 /// Opens the editor over the window: a 480 px sheet, or the full window under
 /// 600 px. Returns the id of the saved snippet, or null if it was cancelled.
+///
+/// One editor at a time, from every entry point: while one is open or opening
+/// (its key pressed twice before the next frame) this does nothing and returns
+/// null, as a cancel does. A quit asks about one editor only (M1.14-T1).
 Future<int?> showSnippetEditor(
   BuildContext context, {
   required SnippetService service,
   required SnippetEditorStart start,
-}) => showDialog<int>(
-  context: context,
-  // A click beside the sheet must not lose what was typed.
-  barrierDismissible: false,
-  builder: (context) => _SnippetEditor(service: service, start: start),
-);
+}) {
+  final navigator = Navigator.of(context, rootNavigator: true);
+  if (_openEditors[navigator]?.isActive ?? false) return Future.value();
+  final result = showDialog<int>(
+    context: context,
+    // A click beside the sheet must not lose what was typed.
+    barrierDismissible: false,
+    routeSettings: _editorRoute,
+    builder: (context) => _SnippetEditor(service: service, start: start),
+  );
+  // showDialog has pushed its route by now but doesn't return it. This only
+  // looks at the top route: it pops nothing.
+  navigator.popUntil((route) {
+    if (route.settings == _editorRoute) _openEditors[navigator] = route;
+    return true;
+  });
+  return result;
+}
 
 class _SnippetEditor extends StatefulWidget {
   const _SnippetEditor({required this.service, required this.start});
@@ -94,7 +118,7 @@ class _SnippetEditor extends StatefulWidget {
   State<_SnippetEditor> createState() => _SnippetEditorState();
 }
 
-class _SnippetEditorState extends State<_SnippetEditor> {
+class _SnippetEditorState extends State<_SnippetEditor> implements UnsavedWork {
   late final TextEditingController _name;
   late final TextEditingController _content;
   late final TextEditingController _shortcut;
@@ -114,7 +138,20 @@ class _SnippetEditorState extends State<_SnippetEditor> {
   String? _shortcutError;
   Timer? _shortcutCheck;
   String? _banner;
-  var _closing = false;
+
+  /// The editor's own route. What the editor may do is asked of it, never
+  /// kept in a flag: a route that has just been pushed or popped changes this
+  /// at once, but the keys follow only in the next frame, and a flag could
+  /// stay set on an editor that is still open (R1).
+  late ModalRoute<int> _route;
+
+  /// Nothing is open over the editor and it is not closing. The editor's own
+  /// keys and buttons do nothing otherwise: they still arrive for a moment
+  /// after a question or the type menu has opened, or the editor has closed.
+  bool get _onTop => _route.isCurrent;
+
+  /// Asks this editor before a quit (M1.14).
+  QuitGuard? _quitGuard;
 
   /// Edit could not read the whole text: the content is shown read-only (its
   /// preview) and Save reads the whole text again before it saves, so a long
@@ -161,7 +198,18 @@ class _SnippetEditorState extends State<_SnippetEditor> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of<int>(context)!;
+    final guard = QuitGuardScope.maybeOf(context);
+    if (guard == _quitGuard) return;
+    _quitGuard?.unregister(this);
+    _quitGuard = guard?..register(this);
+  }
+
+  @override
   void dispose() {
+    _quitGuard?.unregister(this);
     _shortcutCheck?.cancel();
     _name.dispose();
     _content.dispose();
@@ -195,8 +243,51 @@ class _SnippetEditorState extends State<_SnippetEditor> {
       _type != _initialType ||
       _shortcut.text != _initialShortcut;
 
+  @override
+  bool get hasUnsavedChanges => _route.isActive && _changed;
+
+  /// A quit was stopped because of this edit. "Save and quit" goes on only
+  /// once the snippet is saved; a refused save shows the editor's own message
+  /// and focuses the bad field, as Save does.
+  @override
+  Future<bool> askBeforeQuit() async {
+    if (!hasUnsavedChanges) return true;
+    // An open type menu closes first. A dialog stays: never two of them, and
+    // that question is already about this edit.
+    Navigator.of(
+      context,
+    ).popUntil((route) => route == _route || route is DialogRoute);
+    if (!_onTop) return false;
+    final choice = await showQuitDialog(context);
+    if (!mounted) return false;
+    switch (choice) {
+      case QuitChoice.saveAndQuit:
+        return _saveAndClose();
+      case QuitChoice.quitWithoutSaving:
+        _close();
+        return true;
+      case QuitChoice.keepEditing:
+        return false;
+    }
+  }
+
+  /// Closes the editor and nothing else, whatever is on top of it.
+  void _close([int? savedId]) {
+    if (_onTop) {
+      Navigator.of(context).pop(savedId);
+    } else if (_route.isActive) {
+      Navigator.of(context).removeRoute(_route, savedId);
+    }
+  }
+
+  /// The Save button and its keys.
   void _save() {
-    if (_closing) return;
+    if (_onTop) _saveAndClose();
+  }
+
+  /// True if the snippet was saved (and the editor closes).
+  bool _saveAndClose() {
+    if (!_route.isActive) return false;
     var content = _content.text;
     if (_contentUnread) {
       final full = widget.service.fullTextForEdit(_editing!.id);
@@ -205,7 +296,7 @@ class _SnippetEditorState extends State<_SnippetEditor> {
           _problems = const {};
           _banner = snippetOpenFailedMessage;
         });
-        return;
+        return false;
       }
       content = full;
     }
@@ -219,8 +310,8 @@ class _SnippetEditorState extends State<_SnippetEditor> {
     );
     switch (r.outcome) {
       case SnippetSave.saved:
-        _closing = true;
-        Navigator.of(context).pop(r.id);
+        _close(r.id);
+        return true;
       case SnippetSave.invalid:
         setState(() {
           _problems = r.problems;
@@ -265,36 +356,41 @@ class _SnippetEditorState extends State<_SnippetEditor> {
           _banner = _saveFailedMessage;
         });
     }
+    return false;
   }
 
+  /// The Cancel button, Esc and every other way back.
   Future<void> _cancel() async {
-    if (!_changed) {
-      _closing = true;
-      Navigator.of(context).pop();
-      return;
-    }
+    if (!_onTop) return;
+    if (!_changed) return _close();
     final discard = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Discard changes?'),
-        content: const Text("Your changes to this snippet won't be saved."),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Discard'),
-          ),
-          TextButton(
-            autofocus: true,
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Keep editing'),
-          ),
-        ],
-      ),
+      builder: (context) {
+        // Answered once, as in the quit question.
+        void close(bool discard) {
+          if (ModalRoute.of(context)!.isCurrent) {
+            Navigator.of(context).pop(discard);
+          }
+        }
+
+        return AlertDialog(
+          title: const Text('Discard changes?'),
+          content: const Text("Your changes to this snippet won't be saved."),
+          actions: [
+            TextButton(
+              onPressed: () => close(true),
+              child: const Text('Discard'),
+            ),
+            TextButton(
+              autofocus: true,
+              onPressed: () => close(false),
+              child: const Text('Keep editing'),
+            ),
+          ],
+        );
+      },
     );
-    if (discard == true && mounted) {
-      _closing = true;
-      Navigator.of(context).pop();
-    }
+    if (discard == true && mounted) _close();
   }
 
   static final _breaks = RegExp('\r\n|[\r\n\u2028\u2029]');
@@ -601,6 +697,23 @@ class _SnippetEditorState extends State<_SnippetEditor> {
   }
 }
 
+/// A type in the menu. It is picked once: a second press before the next
+/// frame, or one after a quit has closed the menu, would close the editor or
+/// the quit question instead (R1).
+class _TypeItem extends PopupMenuItem<SnippetType> {
+  const _TypeItem({super.value, super.child});
+
+  @override
+  PopupMenuItemState<SnippetType, _TypeItem> createState() => _TypeItemState();
+}
+
+class _TypeItemState extends PopupMenuItemState<SnippetType, _TypeItem> {
+  @override
+  void handleTap() {
+    if (ModalRoute.of(context)!.isCurrent) super.handleTap();
+  }
+}
+
 /// The type: a button that opens a menu of the five types. Up and Down
 /// change the value while it has focus (UI spec, "Type field").
 class _TypeField extends StatefulWidget {
@@ -636,6 +749,9 @@ class _TypeFieldState extends State<_TypeField> {
   }
 
   Future<void> _open() async {
+    // A question or this menu has just opened, or the editor has just closed:
+    // the key was still on its way here (R1).
+    if (!ModalRoute.of(context)!.isCurrent) return;
     final box = context.findRenderObject()! as RenderBox;
     final overlay =
         Overlay.of(context).context.findRenderObject()! as RenderBox;
@@ -651,7 +767,7 @@ class _TypeFieldState extends State<_TypeField> {
       initialValue: widget.value,
       items: [
         for (final type in SnippetType.values)
-          PopupMenuItem(value: type, child: Text(type.label)),
+          _TypeItem(value: type, child: Text(type.label)),
       ],
     );
     if (picked != null && picked != widget.value) widget.onChanged(picked);

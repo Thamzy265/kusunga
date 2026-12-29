@@ -51,4 +51,38 @@ void main() {
     await AppLifecycle(exitFallback: (c) => exitCode = c).quit();
     expect(exitCode, 0);
   });
+
+  group('the unsaved check before a quit (M1.14)', () {
+    /// Plays the native side: what Dart answers to [method].
+    Future<Object?> ask(String method) async {
+      ByteData? answer;
+      await messenger.handlePlatformMessage(
+        channel.name,
+        const StandardMethodCodec().encodeMethodCall(MethodCall(method)),
+        (data) => answer = data,
+      );
+      return const StandardMethodCodec().decodeEnvelope(answer!);
+    }
+
+    test('native mayQuit gets the answer of the check', () async {
+      var clear = true;
+      AppLifecycle().onFlush(() async {}, mayQuit: () => clear);
+      expect(await ask('mayQuit'), isTrue);
+      clear = false;
+      expect(await ask('mayQuit'), isFalse);
+    });
+
+    test('native quitStopped reaches the handler', () async {
+      var stopped = 0;
+      AppLifecycle().onFlush(() async {}, onQuitStopped: () => stopped++);
+      await ask('quitStopped');
+      expect(stopped, 1);
+    });
+
+    test('without a check the answer is clear', () async {
+      AppLifecycle().onFlush(() async {});
+      expect(await ask('mayQuit'), isTrue);
+      expect(await ask('quitStopped'), isNull);
+    });
+  });
 }

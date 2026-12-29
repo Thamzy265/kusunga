@@ -10,18 +10,32 @@ class AppDelegate: FlutterAppDelegate {
     return false
   }
 
-  // Every way of quitting passes through here. Dart flushes and closes the
-  // history database first; we wait for it (at most 3 seconds).
+  // Every way of quitting passes through here, log out, restart and shut down
+  // included. Dart first says if an edit is unsaved: then this quit is
+  // cancelled, and only after that Dart shows the window and asks (M1.14).
+  // Otherwise Dart flushes and closes the history database. We wait for Dart
+  // at most 3 seconds in all.
   override func applicationShouldTerminate(_ sender: NSApplication)
     -> NSApplication.TerminateReply
   {
     if termination == nil {
       let channel = ClipboardBridge.shared.lifecycleChannel
       termination = TerminationCoordinator(
+        mayQuit: channel.map { channel in
+          { answer in
+            channel.invokeMethod("mayQuit", arguments: nil) {
+              answer(TerminationCoordinator.clear($0))
+            }
+          }
+        },
         flush: channel.map { channel in
           { done in channel.invokeMethod("flush", arguments: nil) { _ in done() } }
         },
         reply: { NSApp.reply(toApplicationShouldTerminate: true) },
+        cancel: {
+          NSApp.reply(toApplicationShouldTerminate: false)
+          channel?.invokeMethod("quitStopped", arguments: nil)
+        },
         timeout: 3)
     }
     return termination!.begin()

@@ -122,4 +122,13 @@ void main() {
     expect(calls, isEmpty);
     expect(logs, [_showFailed]);
   });
+
+  test('it answers whether the window was shown: a quit with an unsaved edit '
+      'asks its question only then (M1.14)', () async {
+    expect(await service.openFromTray(prepare), isTrue);
+    backend.window.failing.add('show');
+    expect(await service.openFromTray(prepare), isFalse);
+    backend.window.failing.clear();
+    expect(await service.openFromTray(prepare), isTrue);
+  });
 }

@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kusunga/lifecycle/app_lifecycle.dart';
 import 'package:kusunga/lifecycle/quit_flow.dart';
+import 'package:kusunga/lifecycle/quit_guard.dart';
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
@@ -27,6 +28,8 @@ void main() {
       },
       stopTray: () async => steps.add('stop tray'),
       stopWindow: () async => steps.add('stop window'),
+      guard: QuitGuard(),
+      showWindow: () async => true,
     );
   });
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
