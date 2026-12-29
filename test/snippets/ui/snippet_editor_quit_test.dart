@@ -398,6 +398,40 @@ void main() {
     handle.dispose();
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
+  for (final (platform, said) in [
+    (TargetPlatform.macOS, ['$_title $_text']),
+    (TargetPlatform.windows, <String>[]),
+  ]) {
+    testWidgets('the question is also sent as an announcement on a Mac only, '
+        'where Flutter exposes no dialog: once, without the snippet '
+        '(${platform.name})', (tester) async {
+      final spoken = <Object?>[];
+      tester.binding.defaultBinaryMessenger.setMockDecodedMessageHandler(
+        SystemChannels.accessibility,
+        (message) async {
+          final m = message! as Map;
+          if (m['type'] == 'announce') spoken.add(m['data']);
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger
+            .setMockDecodedMessageHandler(SystemChannels.accessibility, null),
+      );
+      await showApp(tester);
+      await openEdit(tester);
+      await type(tester, 'content', '07700 900999');
+      expect(spoken, isEmpty);
+      await askToQuit(tester);
+      await askToQuit(tester);
+      expect([for (final data in spoken) (data! as Map)['message']], said);
+      for (final data in spoken) {
+        // As the picker's toast: the window has often just come forward.
+        expect((data! as Map)['assertiveness'], Assertiveness.assertive.index);
+      }
+    }, variant: TargetPlatformVariant.only(platform));
+  }
+
   for (final scale in [1.0, 2.0]) {
     testWidgets('fits the smallest window at ${scale}x text', (tester) async {
       await showApp(tester, size: const Size(360, 400), textScale: scale);
