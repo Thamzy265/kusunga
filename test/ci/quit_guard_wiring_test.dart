@@ -37,4 +37,24 @@ void main() {
     expect(main, contains('quitApp = () => quit.quitNow()'));
     expect(call('TrayService('), contains('quit.quitFromTray()'));
   });
+
+  // Without it no key reaches the question while accessibility is on (F1).
+  // What the window does with the view: WindowKeyboardTests (Swift).
+  test('the Mac window knows the Flutter view, to give it the keyboard', () {
+    final window = File(
+      'macos/Runner/MainFlutterWindow.swift',
+    ).readAsStringSync();
+    final set = window.indexOf(
+      RegExp(
+        r'^    flutterView = flutterViewController\.registrar\(.*\)\.view$',
+        multiLine: true,
+      ),
+    );
+    expect(set, isNonNegative);
+    expect(
+      set,
+      greaterThan(window.indexOf('contentViewController = ')),
+      reason: 'the view is in the window by then',
+    );
+  });
 }

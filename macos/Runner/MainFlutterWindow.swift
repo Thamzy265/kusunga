@@ -14,6 +14,7 @@ class MainFlutterWindow: NSWindow {
     let windowFrame = self.frame
     self.contentViewController = flutterViewController
     self.setFrame(windowFrame, display: true)
+    flutterView = flutterViewController.registrar(forPlugin: "MainFlutterWindow").view
 
     RegisterGeneratedPlugins(registry: flutterViewController)
     ClipboardBridge.shared.register(messenger: flutterViewController.engine.binaryMessenger)
@@ -50,6 +51,23 @@ class MainFlutterWindow: NSWindow {
   }
 
   private var launchObserver: NSObjectProtocol?
+
+  /// The view that sends keys to Flutter.
+  weak var flutterView: NSView?
+
+  // With accessibility on (VoiceOver, for one), Flutter edits text inside a
+  // hidden NSTextField, and removes it when a dialog covers it. AppKit then
+  // gives the keyboard to the window itself and no key reaches Flutter: Esc
+  // and Enter did nothing on the quit question (M1.14-F1). The window never
+  // keeps the keyboard; the Flutter view gets it.
+  override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+    if responder == nil || responder === self, let view = flutterView,
+      super.makeFirstResponder(view)
+    {
+      return true
+    }
+    return super.makeFirstResponder(responder)
+  }
 
   // The picker and the toast are borderless, and a borderless window cannot
   // become the key window (take keystrokes) unless it says so.

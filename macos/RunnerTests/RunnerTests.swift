@@ -886,6 +886,43 @@ class QuitFromDartTests: XCTestCase {
   }
 }
 
+/// With accessibility on, Flutter edits text inside a hidden NSTextField and
+/// removes it when a dialog covers it. Esc and Enter must then reach the
+/// dialog (M1.14-F1).
+class WindowKeyboardTests: XCTestCase {
+  private class KeyView: NSView {
+    override var acceptsFirstResponder: Bool { true }
+  }
+
+  /// Edits a text field in [window], then removes it as the engine does.
+  private func editAndRemoveAField(in window: NSWindow) {
+    let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 100, height: 20))
+    window.contentView!.addSubview(field)
+    XCTAssertTrue(window.makeFirstResponder(field))
+    XCTAssertNotNil(field.currentEditor(), "the field is being edited")
+    field.removeFromSuperview()
+  }
+
+  func testTheFlutterViewGetsTheKeyboardBackWhenAnEditedFieldIsRemoved() {
+    let window = MainFlutterWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 200, height: 200), styleMask: [.titled],
+      backing: .buffered, defer: true)
+    let view = KeyView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
+    window.contentView!.addSubview(view)
+    window.flutterView = view
+    editAndRemoveAField(in: window)
+    XCTAssertTrue(window.firstResponder === view, "\(String(describing: window.firstResponder))")
+  }
+
+  func testAPlainWindowKeepsTheKeyboardWhichIsWhyTheOverrideExists() {
+    let plain = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 200, height: 200), styleMask: [.titled],
+      backing: .buffered, defer: true)
+    editAndRemoveAField(in: plain)
+    XCTAssertTrue(plain.firstResponder === plain)
+  }
+}
+
 /// A copy whose text is not readable yet when the change count moves (pbcopy
 /// declares the types first) must be retried on the next ticks, not dropped.
 class ClipboardPollerRetryTests: XCTestCase {
