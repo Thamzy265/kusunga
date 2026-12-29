@@ -58,8 +58,10 @@ class MainFlutterWindow: NSWindow {
   // With accessibility on (VoiceOver, for one), Flutter edits text inside a
   // hidden NSTextField, and removes it when a dialog covers it. AppKit then
   // gives the keyboard to the window itself and no key reaches Flutter: Esc
-  // and Enter did nothing on the quit question (M1.14-F1). The window never
-  // keeps the keyboard; the Flutter view gets it.
+  // and Enter did nothing on the quit question (M1.14-F1). When AppKit asks for
+  // the window, or for nothing, through this method, the Flutter view gets the
+  // keyboard. A changed window style does not come through here:
+  // PickerWindow.swift gives the keyboard back after one.
   override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
     if responder == nil || responder === self, let view = flutterView,
       super.makeFirstResponder(view)
