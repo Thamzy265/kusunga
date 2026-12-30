@@ -91,25 +91,33 @@ class _WindowRootState extends State<WindowRoot> {
   @override
   Widget build(BuildContext context) {
     final picker = widget.picker;
-    return HistoryHost(
-      history: widget.history,
-      initial: picker.history,
-      topSlot: PickerSettingsSection(
-        controller: picker,
-        parts: PickerSettingsParts.notices,
+    // The page's own animations stop while the picker or the toast shows. Not
+    // in `PickerLayer`, above the navigator: that would stop the dialogs too,
+    // and one that opens or closes behind the picker must finish.
+    return ListenableBuilder(
+      listenable: picker,
+      builder: (_, page) =>
+          TickerMode(enabled: picker.mode == WindowMode.manage, child: page!),
+      child: HistoryHost(
+        history: widget.history,
+        initial: picker.history,
+        topSlot: PickerSettingsSection(
+          controller: picker,
+          parts: PickerSettingsParts.notices,
+        ),
+        pickerShortcutSlot: PickerSettingsSection(
+          controller: picker,
+          parts: PickerSettingsParts.shortcut,
+          changeFocus: _changeShortcut,
+        ),
+        pickerShortcutFocus: _changeShortcut,
+        loginItem: widget.loginItem,
+        yourData: widget.yourData,
+        snippetsTopSlot: _shortcutsSection(),
+        ignoredAppsSlot: _ignoredAppsEditor(),
+        dataProfile: widget.dataProfile,
+        dataProfileRejected: widget.dataProfileRejected,
       ),
-      pickerShortcutSlot: PickerSettingsSection(
-        controller: picker,
-        parts: PickerSettingsParts.shortcut,
-        changeFocus: _changeShortcut,
-      ),
-      pickerShortcutFocus: _changeShortcut,
-      loginItem: widget.loginItem,
-      yourData: widget.yourData,
-      snippetsTopSlot: _shortcutsSection(),
-      ignoredAppsSlot: _ignoredAppsEditor(),
-      dataProfile: widget.dataProfile,
-      dataProfileRejected: widget.dataProfileRejected,
     );
   }
 }
