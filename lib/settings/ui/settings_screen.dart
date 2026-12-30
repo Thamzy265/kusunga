@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart';
 
 import '../../about/about_section.dart';
 import '../../about/build_info.dart';
@@ -82,9 +83,15 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   final _messenger = GlobalKey<ScaffoldMessengerState>();
-  final _menuFocus = FocusNode(debugLabel: 'Auto-delete');
+  late final _menuFocus = FocusNode(
+    debugLabel: 'Auto-delete',
+    onKeyEvent: _menuKey,
+  );
   final _loginFocus = FocusNode(debugLabel: 'Launch at login');
   var _saveError = false;
+
+  /// The question a choice in the Auto-delete menu opened last.
+  ModalRoute<Object?>? _question;
 
   HistoryService get _service => widget.service;
 
@@ -161,11 +168,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String _deletedText(int n) => '$n ${n == 1 ? 'item' : 'items'} deleted';
 
   Future<bool> _confirmShorter(int days) async {
-    final ok = await showDialog<bool>(
+    // Not `bool`: a late press on the menu pops it with the menu's own type
+    // of result (see [_keepOpen]), which a `bool` route refuses by throwing.
+    final answer = showDialog<Object?>(
       context: context,
       builder: (context) => _ExpiryDialog(service: _service, days: days),
     );
-    return ok == true;
+    // showDialog has pushed its route by now but doesn't return it. This only
+    // looks at the top route: it pops nothing.
+    Navigator.of(context, rootNavigator: true).popUntil((route) {
+      _question = route as ModalRoute<Object?>;
+      return true;
+    });
+    return await answer == true;
   }
 
   /// The height of a floating one-line toast: Material's 28 px of padding and
@@ -334,11 +349,35 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   /// Runs just before a choice closes the menu. On a second press the menu has
   /// already closed, and Flutter's menu item (it can't be replaced, see
-  /// [AnswerOnceMenuItem]) would close this page: it closes an empty entry
-  /// of the page's own history instead.
-  void _keepPageOpen() {
+  /// [AnswerOnceMenuItem]) would close what is on top now, this page or the
+  /// question the first press opened: it closes an empty entry of that one's
+  /// own history instead (M1.15 R1).
+  void _keepOpen() {
+    for (final route in [ModalRoute.of(context), _question]) {
+      if (route != null && route.isCurrent) {
+        route.addLocalHistoryEntry(LocalHistoryEntry());
+      }
+    }
+  }
+
+  /// The menu's button keeps the focus until the next frame, also when the
+  /// menu or the question has just opened. The keys that open the menu then do
+  /// nothing: Flutter's button would open a second one on top (M1.15 L1).
+  KeyEventResult _menuKey(FocusNode _, KeyEvent event) {
+    final opens = {
+      LogicalKeyboardKey.enter,
+      LogicalKeyboardKey.numpadEnter,
+      LogicalKeyboardKey.space,
+    };
+    return opens.contains(event.logicalKey) && !isOnTop(context)
+        ? KeyEventResult.handled
+        : KeyEventResult.ignored;
+  }
+
+  /// A screen reader's press on the menu's button: as [_menuKey], once.
+  void _openMenu() {
     if (!isOnTop(context)) return;
-    ModalRoute.of(context)?.addLocalHistoryEntry(LocalHistoryEntry());
+    Actions.invoke(_menuFocus.context!, const ActivateIntent());
   }
 
   Widget _autoDeleteSection(KusungaTokens t) {
@@ -354,6 +393,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         identifier: 'settings-auto-delete',
         label: _autoDeleteName,
         hint: _saveError ? _saveFailed : null,
+        // Comes before the button's own.
+        onTap: _openMenu,
         child: _FocusRing(
           ringKey: const ValueKey('settings-auto-delete-ring'),
           node: _menuFocus,
@@ -378,7 +419,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 for (final d in historyExpiryChoices)
                   DropdownMenuItem(
                     value: d,
-                    onTap: _keepPageOpen,
+                    onTap: _keepOpen,
                     child: Text(expiryOption(d)),
                   ),
               ],
