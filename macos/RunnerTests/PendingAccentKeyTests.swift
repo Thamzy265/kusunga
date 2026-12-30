@@ -216,6 +216,41 @@ class PendingAccentKeyTests: XCTestCase {
     XCTAssertEqual(target.done, [])
   }
 
+  func testAKeyReleaseIsLeftAlone() {
+    let release = NSEvent.keyEvent(
+      with: .keyUp, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: 0,
+      context: nil, characters: "q", charactersIgnoringModifiers: "q", isARepeat: false,
+      keyCode: 0)!
+    assertLeftAlone(release, "a key release")
+  }
+
+  /// Real events also say which Cmd key it was, and keypads and function keys
+  /// add bits of their own: none of them is another shortcut.
+  func testTheHardwareBitsChangeNothing() {
+    let leftCommand = NSEvent.ModifierFlags(rawValue: 0x8)
+    XCTAssertTrue(keys.perform(key("q", [.command, leftCommand, .function]), in: view))
+    XCTAssertEqual(target.done, ["quit"])
+  }
+
+  /// The app's own menu has each handled item on the Cmd key the fix is for.
+  func testTheAppMenuHasTheFourItemsOnTheirKeys() throws {
+    let xib = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .deletingLastPathComponent().appendingPathComponent("Runner/Base.lproj/MainMenu.xib")
+    let document = try XMLDocument(contentsOf: xib)
+    var found: [String: String] = [:]
+    for case let item as XMLElement in try document.nodes(forXPath: "//menuItem[connections/action]") {
+      let action = try XCTUnwrap(item.nodes(forXPath: "./connections/action").first as? XMLElement)
+      let selector = try XCTUnwrap(action.attribute(forName: "selector")?.stringValue)
+      guard PendingAccentKeys.actions.contains(NSSelectorFromString(selector)) else { continue }
+      XCTAssertEqual(
+        try item.nodes(forXPath: "./modifierMask").count, 0, "\(selector): Cmd alone")
+      found[selector] = item.attribute(forName: "keyEquivalent")?.stringValue
+    }
+    XCTAssertEqual(
+      found,
+      ["terminate:": "q", "performClose:": "w", "hide:": "h", "performMiniaturize:": "m"])
+  }
+
   /// The whole path in the window, which AppKit asks first.
   func testTheWindowDoesTheItemInsteadOfFlutter() {
     let window = MainFlutterWindow(
