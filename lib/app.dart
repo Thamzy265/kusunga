@@ -4,6 +4,7 @@ import 'history/history_service.dart';
 import 'history/ui/history_host.dart';
 import 'lifecycle/quit_guard.dart';
 import 'picker/picker_controller.dart';
+import 'picker/ui/picker_layer.dart';
 import 'picker/ui/window_root.dart';
 import 'settings/login_item.dart';
 import 'settings/ui/your_data_section.dart';
@@ -51,7 +52,22 @@ class KusungaApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final picker = this.picker;
+    // One navigator for one picker, however often this is built.
+    final navigator = picker == null
+        ? null
+        : GlobalObjectKey<NavigatorState>(picker);
     final app = MaterialApp(
+      navigatorKey: navigator,
+      // Above the navigator, so that no dialog or page covers the picker and
+      // the toast (M1.15).
+      builder: picker == null
+          ? null
+          : (context, child) => PickerLayer(
+              picker: picker,
+              navigator: navigator!,
+              child: child!,
+            ),
       title: 'Kusunga',
       theme: KusungaTokens.themeData(Brightness.light),
       darkTheme: KusungaTokens.themeData(Brightness.dark),
@@ -64,7 +80,7 @@ class KusungaApp extends StatelessWidget {
             )
           : WindowRoot(
               history: history,
-              picker: picker!,
+              picker: picker,
               dataProfile: dataProfile,
               dataProfileRejected: dataProfileRejected,
               shortcuts: shortcuts,

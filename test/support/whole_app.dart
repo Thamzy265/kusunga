@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kusunga/app.dart';
@@ -67,7 +68,8 @@ class WholeApp {
   );
 
   /// [items] history items ("item 1" is the oldest) and one snippet.
-  Future<void> show({int items = 12, int? daysOld, bool isMac = true}) async {
+  Future<void> show({int items = 12, int? daysOld}) async {
+    final isMac = defaultTargetPlatform == TargetPlatform.macOS;
     dir = Directory.systemTemp.createTempSync('kusunga_app_');
     addTearDown(() => dir.deleteSync(recursive: true));
     final now = DateTime.now().millisecondsSinceEpoch;
