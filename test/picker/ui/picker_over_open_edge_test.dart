@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kusunga/app.dart';
 import 'package:kusunga/history/history_service.dart';
+import 'package:kusunga/log/app_log.dart';
 import 'package:kusunga/picker/picker_controller.dart';
 import 'package:kusunga/picker/picker_port.dart';
 import 'package:kusunga/picker/ui/picker_panel.dart';
@@ -470,8 +471,13 @@ void main() {
         'back', (tester) async {
       final app = await _start(tester);
       await app.openEditor();
+      app.node('name').requestFocus();
+      await tester.pumpAndSettle();
+      const caret = TextSelection.collapsed(offset: 3);
+      app.text('name').selection = caret;
+      await tester.pumpAndSettle();
       for (var i = 0; i < 3; i++) {
-        app.port.press();
+        await app.openPicker();
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.idle();
         app.port.press();
@@ -479,8 +485,8 @@ void main() {
         expect(_searchHasFocus(tester), isTrue);
         await app.esc();
       }
-      expect(app.node('content').hasPrimaryFocus, isTrue);
-      expect(app.text('content').text, '07700 900999');
+      expect(app.node('name').hasPrimaryFocus, isTrue);
+      expect(app.text('name').selection, caret);
     }, variant: _both);
   });
 
@@ -551,6 +557,69 @@ void main() {
       await app.esc();
       expect(app.node('name').hasPrimaryFocus, isTrue);
     }, variant: _both);
+  });
+
+  group('two different buttons in one frame', () {
+    for (final (name, first, second) in [
+      ('Export, then Import', 'your-data-export', 'your-data-import'),
+      (
+        'Delete everything, then Import',
+        'your-data-delete-everything',
+        'your-data-import',
+      ),
+    ]) {
+      testWidgets('$name: one dialog, no file panel', (tester) async {
+        final app = await _start(tester);
+        app.prepareImport();
+        await app.tab('settings');
+        await tester.ensureVisible(app.hook(first));
+        await tester.pumpAndSettle();
+        final a = tester.widget<ButtonStyleButton>(_button(app, first));
+        final b = tester.widget<ButtonStyleButton>(_button(app, second));
+        a.onPressed!();
+        b.onPressed!();
+        await app.settle();
+        expect(find.byType(AlertDialog), findsOneWidget);
+        expect(app.files.opens, 0);
+        await app.esc();
+        app.expectMainPage();
+      }, variant: _mac);
+    }
+
+    testWidgets('Import pressed twice on its dialog imports once', (
+      tester,
+    ) async {
+      final app = await _start(tester);
+      await app.openImport();
+      final run = tester
+          .widget<ButtonStyleButton>(_button(app, 'import-confirm'))
+          .onPressed!;
+      run();
+      run();
+      await app.settle();
+      app.expectMainPage();
+      expect(
+        app.log.codes.where((c) => c == LogCode.dataImported),
+        hasLength(1),
+      );
+    }, variant: _mac);
+
+    testWidgets('Delete everything pressed twice on its dialog deletes once', (
+      tester,
+    ) async {
+      final app = await _start(tester);
+      await app.openDeleteEverything();
+      final run = tester
+          .widget<ButtonStyleButton>(_button(app, 'delete-everything-confirm'))
+          .onPressed!;
+      run();
+      run();
+      await app.settle();
+      expect(
+        app.log.codes.where((c) => c == LogCode.deleteEverythingDone),
+        hasLength(1),
+      );
+    }, variant: _mac);
   });
 
   group('a button works again after its dialog has gone', () {
@@ -625,6 +694,11 @@ void main() {
     }, variant: _mac);
   });
 }
+
+Finder _button(WholeApp app, String id) => find.descendant(
+  of: app.hook(id),
+  matching: find.bySubtype<ButtonStyleButton>(),
+);
 
 Future<void> _cmdNoSettle(WidgetTester tester, LogicalKeyboardKey key) async {
   final modifier = defaultTargetPlatform == TargetPlatform.macOS
