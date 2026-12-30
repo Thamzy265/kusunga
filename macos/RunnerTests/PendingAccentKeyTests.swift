@@ -1,0 +1,237 @@
+import Cocoa
+import XCTest
+
+@testable import Kusunga
+
+/// M1.15 F4: with an accent pending, the first Cmd+Q, Cmd+W, Cmd+H or Cmd+M
+/// works, once, and the accent is kept. No window here is ever shown.
+class PendingAccentKeyTests: XCTestCase {
+  /// Stands in for Flutter's text input: it has the keyboard, and, like
+  /// Flutter, it takes every key equivalent for itself.
+  private class TextView: NSView, NSTextInputClient {
+    var text = ""
+    var marked = ""
+    var keysTaken = 0
+    lazy var context = Context(client: self)
+
+    override var acceptsFirstResponder: Bool { true }
+    override var inputContext: NSTextInputContext? { context }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+      keysTaken += 1
+      return true
+    }
+
+    func insertText(_ string: Any, replacementRange: NSRange) {
+      text += string as! String
+      marked = ""
+    }
+    func unmarkText() {
+      text += marked
+      marked = ""
+    }
+    func hasMarkedText() -> Bool { !marked.isEmpty }
+    func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+      marked = string as! String
+    }
+    func selectedRange() -> NSRange { NSRange(location: 0, length: 0) }
+    func markedRange() -> NSRange { NSRange(location: 0, length: marked.count) }
+    func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?)
+      -> NSAttributedString?
+    { nil }
+    func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
+    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+      .zero
+    }
+    func characterIndex(for point: NSPoint) -> Int { 0 }
+  }
+
+  /// Stands in for macOS's text input: a key finishes the accent.
+  private class Context: NSTextInputContext {
+    var finishes = true
+    var handled = 0
+    var discarded = 0
+    override func handleEvent(_ event: NSEvent) -> Bool {
+      handled += 1
+      let view = client as! TextView
+      if finishes, view.hasMarkedText() {
+        view.insertText(view.marked, replacementRange: NSRange(location: NSNotFound, length: 0))
+      }
+      return true
+    }
+    override func discardMarkedText() { discarded += 1 }
+  }
+
+  /// Counts what the menu does; the items' own actions never run in a test.
+  private class Target: NSObject, NSMenuItemValidation {
+    var done: [String] = []
+    var textWhenDone: [String] = []
+    var disabled: Set<Selector> = []
+    weak var view: TextView?
+    private func add(_ name: String) {
+      done.append(name)
+      textWhenDone.append(view?.text ?? "")
+    }
+    @objc func terminate(_ sender: Any?) { add("quit") }
+    @objc func performClose(_ sender: Any?) { add("close") }
+    @objc func hide(_ sender: Any?) { add("hide") }
+    @objc func performMiniaturize(_ sender: Any?) { add("minimise") }
+    @objc func hideOtherApplications(_ sender: Any?) { add("hide others") }
+    @objc func copy(_ sender: Any?) { add("copy") }
+    func validateMenuItem(_ item: NSMenuItem) -> Bool { !disabled.contains(item.action!) }
+  }
+
+  private var view: TextView!
+  private var target: Target!
+  private var menu: NSMenu!
+  private var layout = true
+  private var keys: PendingAccentKeys!
+
+  override func setUp() {
+    _ = NSApplication.shared  // Menus send their actions through it.
+    view = TextView(frame: NSRect(x: 0, y: 0, width: 100, height: 20))
+    view.text = "caf"
+    view.marked = "´"
+    target = Target()
+    target.view = view
+    layout = true
+    menu = NSMenu()
+    // As MainMenu.xib has them.
+    for items: [(Selector, String, NSEvent.ModifierFlags)] in [
+      [
+        (#selector(NSApplication.hide(_:)), "h", .command),
+        (#selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
+        (#selector(NSApplication.terminate(_:)), "q", .command),
+      ],
+      [(#selector(NSText.copy(_:)), "c", .command)],
+      [
+        (#selector(NSWindow.performClose(_:)), "w", .command),
+        (#selector(NSWindow.performMiniaturize(_:)), "m", .command),
+      ],
+    ] {
+      let submenu = NSMenu()
+      for (action, key, mask) in items {
+        let item = submenu.addItem(withTitle: key, action: action, keyEquivalent: key)
+        item.keyEquivalentModifierMask = mask
+        item.target = target
+      }
+      menu.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = submenu
+    }
+    keys = PendingAccentKeys(
+      menu: { [unowned self] in self.menu },
+      typesWithKeyboardLayout: { [unowned self] in self.layout })
+  }
+
+  private func key(_ letter: String, _ flags: NSEvent.ModifierFlags = .command) -> NSEvent {
+    NSEvent.keyEvent(
+      with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
+      context: nil, characters: letter, charactersIgnoringModifiers: letter, isARepeat: false,
+      keyCode: 0)!
+  }
+
+  /// Nothing was done, and the key goes on as always.
+  private func assertLeftAlone(
+    _ event: NSEvent, _ why: String, file: StaticString = #filePath, line: UInt = #line
+  ) {
+    let marked = view.marked
+    XCTAssertFalse(keys.perform(event, in: view), why, file: file, line: line)
+    XCTAssertEqual(target.done, [], why, file: file, line: line)
+    XCTAssertEqual(view.marked, marked, why, file: file, line: line)
+    XCTAssertEqual(view.text, "caf", why, file: file, line: line)
+    XCTAssertEqual(view.context.handled, 0, why, file: file, line: line)
+  }
+
+  func testEachKeyWorksTheFirstTimeOnceAndKeepsTheAccent() {
+    for (letter, name) in [("q", "quit"), ("w", "close"), ("h", "hide"), ("m", "minimise")] {
+      setUp()
+      XCTAssertTrue(keys.perform(key(letter), in: view), name)
+      XCTAssertEqual(target.done, [name])
+      XCTAssertEqual(target.textWhenDone, ["caf´"], "the accent is in the text by then")
+      XCTAssertFalse(view.hasMarkedText())
+      XCTAssertEqual(view.context.handled, 1)
+    }
+  }
+
+  func testCapsLockChangesNothing() {
+    XCTAssertTrue(keys.perform(key("Q", [.command, .capsLock]), in: view))
+    XCTAssertEqual(target.done, ["quit"])
+  }
+
+  func testASecondPressIsAnOrdinaryKey() {
+    XCTAssertTrue(keys.perform(key("w"), in: view))
+    XCTAssertFalse(keys.perform(key("w"), in: view), "no accent any more: Flutter gets the key")
+    XCTAssertEqual(target.done, ["close"])
+  }
+
+  func testAnAccentThatTheLayoutDoesNotFinishIsStillKept() {
+    view.context.finishes = false
+    XCTAssertTrue(keys.perform(key("q"), in: view))
+    XCTAssertEqual(target.textWhenDone, ["caf´"])
+    XCTAssertEqual(view.context.discarded, 1)
+  }
+
+  func testWithoutAnAccentTheKeyGoesOn() {
+    view.marked = ""
+    assertLeftAlone(key("q"), "no accent")
+  }
+
+  func testAnInputMethodKeepsTheKey() {
+    layout = false
+    view.marked = "にほん"
+    assertLeftAlone(key("q"), "an input method")
+  }
+
+  func testOtherKeysGoOn() {
+    assertLeftAlone(key("c"), "the Edit menu")
+    assertLeftAlone(key("k"), "no item")
+    assertLeftAlone(key("h", [.command, .option]), "Hide Others")
+    assertLeftAlone(key("q", [.command, .shift]), "Shift+Cmd+Q")
+    assertLeftAlone(key("q", [.command, .control]), "Ctrl+Cmd+Q")
+    assertLeftAlone(key("q", []), "q")
+    assertLeftAlone(key("", .command), "a dead key")
+  }
+
+  func testADisabledOrMissingItemIsAsBefore() {
+    target.disabled = [#selector(NSWindow.performClose(_:))]
+    assertLeftAlone(key("w"), "disabled")
+    menu = nil
+    assertLeftAlone(key("q"), "no menu")
+  }
+
+  /// Close is off for a borderless window, which is what keeps Cmd+W off the
+  /// picker and the toast (M1.11). AppKit itself decides here, not a stand-in.
+  func testCloseStaysOffInTheBorderlessPickerAndToast() {
+    let window = MainFlutterWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 200, height: 200),
+      styleMask: [.titled, .closable], backing: .buffered, defer: true)
+    menu.items.last!.submenu!.items[0].target = window
+    XCTAssertNotNil(PendingAccentKeys.item(for: key("w"), in: menu), "the main window")
+    window.styleMask = [.borderless]
+    XCTAssertNil(PendingAccentKeys.item(for: key("w"), in: menu), "the picker")
+    assertLeftAlone(key("w"), "the picker")
+  }
+
+  func testAResponderWithoutTextIsLeftAlone() {
+    XCTAssertFalse(keys.perform(key("q"), in: nil))
+    XCTAssertFalse(keys.perform(key("q"), in: NSView()))
+    XCTAssertEqual(target.done, [])
+  }
+
+  /// The whole path in the window, which AppKit asks first.
+  func testTheWindowDoesTheItemInsteadOfFlutter() {
+    let window = MainFlutterWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 200, height: 200), styleMask: [.titled],
+      backing: .buffered, defer: true)
+    window.pendingAccentKeys = keys
+    window.contentView!.addSubview(view)
+    XCTAssertTrue(window.makeFirstResponder(view))
+
+    XCTAssertTrue(window.performKeyEquivalent(with: key("q")))
+    XCTAssertEqual(target.done, ["quit"])
+    XCTAssertEqual(view.text, "caf´")
+    XCTAssertEqual(view.keysTaken, 0, "Flutter must not get the key as well")
+
+    XCTAssertTrue(window.performKeyEquivalent(with: key("q")))
+    XCTAssertEqual(target.done, ["quit"])
+    XCTAssertEqual(view.keysTaken, 1, "an ordinary key is Flutter's")
+  }
+}

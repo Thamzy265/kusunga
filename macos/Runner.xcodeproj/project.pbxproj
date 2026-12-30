@@ -38,6 +38,8 @@
 		A1B2C3D4E5F60718293A4B34 /* PickerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B24 /* PickerTests.swift */; };
 		B69B74DFA606C519A6464B60 /* TypedShortcutCoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B59B74DFA606C519A6464B60 /* TypedShortcutCoreTests.swift */; };
 		E7E57ED001A2B3C4D5E6F701 /* PickerEdgeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7E57ED001A2B3C4D5E6F702 /* PickerEdgeTests.swift */; };
+		A115ACCE0000000000000001 /* PendingAccentKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = A115ACCE0000000000000011 /* PendingAccentKeys.swift */; };
+		A115ACCE0000000000000002 /* PendingAccentKeyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A115ACCE0000000000000012 /* PendingAccentKeyTests.swift */; };
 		E7E57ED002A2B3C4D5E6F701 /* DiagEdgeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7E57ED002A2B3C4D5E6F702 /* DiagEdgeTests.swift */; };
 		335BBD1B22A9A15E00E9071D /* GeneratedPluginRegistrant.swift in Sources */ = {isa = PBXBuildFile; fileRef = 335BBD1A22A9A15E00E9071D /* GeneratedPluginRegistrant.swift */; };
 		33CC10F12044A3C60003C045 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CC10F02044A3C60003C045 /* AppDelegate.swift */; };
@@ -99,6 +101,8 @@
 		A1B2C3D4E5F60718293A4B24 /* PickerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PickerTests.swift; sourceTree = "<group>"; };
 		B59B74DFA606C519A6464B60 /* TypedShortcutCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TypedShortcutCoreTests.swift; sourceTree = "<group>"; };
 		E7E57ED001A2B3C4D5E6F702 /* PickerEdgeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PickerEdgeTests.swift; sourceTree = "<group>"; };
+		A115ACCE0000000000000011 /* PendingAccentKeys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PendingAccentKeys.swift; sourceTree = "<group>"; };
+		A115ACCE0000000000000012 /* PendingAccentKeyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PendingAccentKeyTests.swift; sourceTree = "<group>"; };
 		E7E57ED002A2B3C4D5E6F702 /* DiagEdgeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagEdgeTests.swift; sourceTree = "<group>"; };
 		333000ED22D3DE5D00554162 /* Warnings.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Warnings.xcconfig; sourceTree = "<group>"; };
 		335BBD1A22A9A15E00E9071D /* GeneratedPluginRegistrant.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = GeneratedPluginRegistrant.swift; sourceTree = "<group>"; };
@@ -149,6 +153,7 @@
 				B59B74DFA606C519A6464B60 /* TypedShortcutCoreTests.swift */,
 				D7A1E0000000000000000013 /* LoginItemCoreTests.swift */,
 				E7E57ED001A2B3C4D5E6F702 /* PickerEdgeTests.swift */,
+				A115ACCE0000000000000012 /* PendingAccentKeyTests.swift */,
 				E7E57ED002A2B3C4D5E6F702 /* DiagEdgeTests.swift */,
 				C5A1E0000000000000000002 /* CaptureGateTests.swift */,
 				C5A1E0000000000000000003 /* CaptureGateEdgeTests.swift */,
@@ -225,6 +230,7 @@
 				B55D7F5C4D78FE13B3E10CB7 /* TypedShortcutBridge.swift */,
 				B560666754054761027207F9 /* TypedShortcutCore.swift */,
 				D7A1E0000000000000000011 /* LoginItemCore.swift */,
+				A115ACCE0000000000000011 /* PendingAccentKeys.swift */,
 				D7A1E0000000000000000012 /* LoginItemBridge.swift */,
 				C5A1E0000000000000000001 /* CaptureSkipCore.swift */,
 				33CC11122044BFA00003C045 /* MainFlutterWindow.swift */,
@@ -411,6 +417,7 @@
 				B69B74DFA606C519A6464B60 /* TypedShortcutCoreTests.swift in Sources */,
 				D7A1E0000000000000000003 /* LoginItemCoreTests.swift in Sources */,
 				E7E57ED001A2B3C4D5E6F701 /* PickerEdgeTests.swift in Sources */,
+				A115ACCE0000000000000002 /* PendingAccentKeyTests.swift in Sources */,
 				E7E57ED002A2B3C4D5E6F701 /* DiagEdgeTests.swift in Sources */,
 				C6A1E0000000000000000002 /* CaptureGateTests.swift in Sources */,
 				C6A1E0000000000000000003 /* CaptureGateEdgeTests.swift in Sources */,
@@ -434,6 +441,7 @@
 				B65D7F5C4D78FE13B3E10CB7 /* TypedShortcutBridge.swift in Sources */,
 				B660666754054761027207F9 /* TypedShortcutCore.swift in Sources */,
 				D7A1E0000000000000000001 /* LoginItemCore.swift in Sources */,
+				A115ACCE0000000000000001 /* PendingAccentKeys.swift in Sources */,
 				D7A1E0000000000000000002 /* LoginItemBridge.swift in Sources */,
 				C6A1E0000000000000000001 /* CaptureSkipCore.swift in Sources */,
 				335BBD1B22A9A15E00E9071D /* GeneratedPluginRegistrant.swift in Sources */,

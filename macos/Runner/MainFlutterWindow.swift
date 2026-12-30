@@ -71,6 +71,13 @@ class MainFlutterWindow: NSWindow {
     return super.makeFirstResponder(responder)
   }
 
+  var pendingAccentKeys = PendingAccentKeys()
+
+  // AppKit asks the key window first, before the menu.
+  override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    pendingAccentKeys.perform(event, in: firstResponder) || super.performKeyEquivalent(with: event)
+  }
+
   // The picker and the toast are borderless, and a borderless window cannot
   // become the key window (take keystrokes) unless it says so.
   override var canBecomeKey: Bool { true }
