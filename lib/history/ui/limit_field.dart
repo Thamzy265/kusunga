@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../../theme/tokens.dart';
+import '../../ui/answer_once.dart';
 import '../../ui/focus_order.dart';
 import '../history_service.dart';
 import '../history_store.dart';
@@ -230,7 +231,7 @@ Future<bool> confirmLowerLimit(
           actions: [
             TextButton(
               autofocus: true,
-              onPressed: () => Navigator.of(context).pop(false),
+              onPressed: () => answerOnce(context, false),
               child: const Text('Cancel'),
             ),
             FilledButton(
@@ -240,7 +241,7 @@ Future<bool> confirmLowerLimit(
               ),
               onPressed: removed == null
                   ? null
-                  : () => Navigator.of(context).pop(true),
+                  : () => answerOnce(context, true),
               child: Text(switch (removed) {
                 null => 'Delete',
                 0 => 'Set limit',

@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart'
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import '../ui/answer_once.dart';
 import 'build_info.dart';
 
 /// The notices bundled with the app (M1.9a, GPLv3 section 5(d) and the
@@ -254,22 +255,24 @@ class _FocusFirstRowState extends State<_FocusFirstRow> {
 /// Opens Flutter's licence page for this build, with Esc to go back (what
 /// `showLicensePage` does, plus the key the spec asks for). Closing it returns
 /// the focus to the button that opened it.
-Future<void> showLicences(BuildContext context, BuildInfo info) =>
-    Navigator.of(context).push<void>(
-      _LicencesRoute(
-        reduceMotion: MediaQuery.disableAnimationsOf(context),
-        builder: (context) => CallbackShortcuts(
-          bindings: {
-            const SingleActivator(LogicalKeyboardKey.escape): () =>
-                Navigator.of(context).maybePop(),
-          },
-          child: _FocusFirstRow(
-            child: LicensePage(
-              applicationName: 'Kusunga',
-              applicationVersion: info.licenceVersion,
-              applicationLegalese: licenceLegalese,
-            ),
+Future<void> showLicences(BuildContext context, BuildInfo info) async {
+  if (!isOnTop(context)) return; // Pressed twice: one page.
+  await Navigator.of(context).push<void>(
+    _LicencesRoute(
+      reduceMotion: MediaQuery.disableAnimationsOf(context),
+      builder: (context) => CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.escape): () =>
+              Navigator.of(context).maybePop(),
+        },
+        child: _FocusFirstRow(
+          child: LicensePage(
+            applicationName: 'Kusunga',
+            applicationVersion: info.licenceVersion,
+            applicationLegalese: licenceLegalese,
           ),
         ),
       ),
-    );
+    ),
+  );
+}

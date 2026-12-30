@@ -10,6 +10,7 @@ import '../../history/history_service.dart';
 import '../../history/history_store.dart';
 import '../../history/ui/limit_field.dart';
 import '../../theme/tokens.dart';
+import '../../ui/answer_once.dart';
 import '../../ui/close_at_zero.dart';
 import '../../ui/focus_order.dart';
 import '../../ui/section_heading.dart';
@@ -331,6 +332,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  /// Runs just before a choice closes the menu. On a second press the menu has
+  /// already closed, and Flutter's menu item (it can't be replaced, see
+  /// [AnswerOnceMenuItem]) would close this page: it closes an empty entry
+  /// of the page's own history instead.
+  void _keepPageOpen() {
+    if (!isOnTop(context)) return;
+    ModalRoute.of(context)?.addLocalHistoryEntry(LocalHistoryEntry());
+  }
+
   Widget _autoDeleteSection(KusungaTokens t) {
     final days = _service.expiry.days;
     final label = ExcludeSemantics(
@@ -366,7 +376,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
               dropdownColor: t.surface,
               items: [
                 for (final d in historyExpiryChoices)
-                  DropdownMenuItem(value: d, child: Text(expiryOption(d))),
+                  DropdownMenuItem(
+                    value: d,
+                    onTap: _keepPageOpen,
+                    child: Text(expiryOption(d)),
+                  ),
               ],
               onChanged: (d) => unawaited(_choose(d)),
             ),
@@ -436,7 +450,7 @@ class _ExpiryDialog extends StatelessWidget {
         actions: [
           TextButton(
             autofocus: true,
-            onPressed: () => Navigator.of(context).pop(false),
+            onPressed: () => answerOnce(context, false),
             child: const Text('Cancel'),
           ),
           FilledButton(
@@ -444,9 +458,7 @@ class _ExpiryDialog extends StatelessWidget {
               backgroundColor: t.danger,
               foregroundColor: t.surface,
             ),
-            onPressed: count == null
-                ? null
-                : () => Navigator.of(context).pop(true),
+            onPressed: count == null ? null : () => answerOnce(context, true),
             child: const Text('Delete'),
           ),
         ],

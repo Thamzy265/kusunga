@@ -9,6 +9,7 @@ import '../../history/history_service.dart';
 import '../../history/ui/history_screen.dart' show showClearHistoryDialog;
 import '../../log/app_log.dart';
 import '../../theme/tokens.dart';
+import '../../ui/answer_once.dart';
 import '../../ui/section_heading.dart';
 
 // Copy from the UI spec (`docs/ui/your-data.md`, "Copy"), and the lead's
@@ -230,6 +231,7 @@ class _YourDataSectionState extends State<YourDataSection> {
   }
 
   Future<void> _export() async {
+    if (!isOnTop(context)) return; // Pressed twice: one dialog.
     final result = await showDialog<ExportSaved>(
       context: context,
       builder: (context) =>
@@ -241,6 +243,7 @@ class _YourDataSectionState extends State<YourDataSection> {
   }
 
   Future<void> _import() async {
+    if (_checking || !isOnTop(context)) return; // Pressed twice: one check.
     setState(() {
       _checking = true;
       _checkingSlow = false;
@@ -279,6 +282,7 @@ class _YourDataSectionState extends State<YourDataSection> {
   }
 
   Future<void> _deleteEverything() async {
+    if (!isOnTop(context)) return; // Pressed twice: one dialog.
     final quit = await showDialog<bool>(
       context: context,
       builder: (context) =>
@@ -386,9 +390,28 @@ Widget _error(KusungaTokens t, String text) => Padding(
   ),
 );
 
-/// Escape and the barrier do nothing while [busy] (input is ignored).
-Widget _blockWhile(bool busy, Widget child) =>
-    PopScope(canPop: !busy, child: child);
+/// Cancel, Escape and the barrier close the dialog, once, and do nothing while
+/// [busy]. It is asked when they arrive: in the frame in which the work
+/// starts, the dialog still looks as before.
+class _CancelUnless extends StatelessWidget {
+  const _CancelUnless(this.busy, {required this.child});
+
+  final bool Function() busy;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: false,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop) cancel(context, busy());
+    },
+    child: child,
+  );
+
+  static void cancel(BuildContext context, bool busy) {
+    if (!busy) answerOnce(context);
+  }
+}
 
 Widget _tick({
   required String id,
@@ -430,6 +453,7 @@ class _ExportDialogState extends State<_ExportDialog> {
   var _failed = false;
 
   Future<void> _save() async {
+    if (_saving || !isOnTop(context)) return;
     setState(() {
       _saving = true;
       _failed = false;
@@ -438,7 +462,7 @@ class _ExportDialogState extends State<_ExportDialog> {
     if (!mounted) return;
     switch (result) {
       case ExportSaved():
-        Navigator.of(context).pop(result);
+        closeOwnDialog(context, result);
       case ExportCancelled():
         setState(() => _saving = false);
       case ExportFailed():
@@ -456,9 +480,9 @@ class _ExportDialogState extends State<_ExportDialog> {
     final label = n == 0
         ? 'Include history (no items)'
         : 'Include history ($n ${n == 1 ? 'item' : 'items'})';
-    return _blockWhile(
-      _saving,
-      AlertDialog(
+    return _CancelUnless(
+      () => _saving,
+      child: AlertDialog(
         title: const Text(_kExportTitle),
         scrollable: true,
         content: Column(
@@ -498,7 +522,9 @@ class _ExportDialogState extends State<_ExportDialog> {
             identifier: 'export-cancel',
             child: TextButton(
               autofocus: true,
-              onPressed: _saving ? null : () => Navigator.of(context).pop(),
+              onPressed: _saving
+                  ? null
+                  : () => _CancelUnless.cancel(context, _saving),
               child: const Text('Cancel'),
             ),
           ),
@@ -549,6 +575,7 @@ class _ImportDialogState extends State<_ImportDialog> {
   var _failed = false;
 
   Future<void> _run() async {
+    if (_importing || !isOnTop(context)) return;
     setState(() {
       _importing = true;
       _failed = false;
@@ -560,9 +587,7 @@ class _ImportDialogState extends State<_ImportDialog> {
     final result = widget.data.runImport(widget.ready, applySettings: apply);
     switch (result) {
       case ImportDone(:final counts):
-        Navigator.of(
-          context,
-        ).pop(_ImportClosed(counts, appliedSettings: apply));
+        closeOwnDialog(context, _ImportClosed(counts, appliedSettings: apply));
       case ImportFailedResult():
         setState(() {
           _importing = false;
@@ -589,16 +614,16 @@ class _ImportDialogState extends State<_ImportDialog> {
             identifier: 'import-empty-close',
             child: TextButton(
               autofocus: true,
-              onPressed: () => Navigator.of(context).pop(),
+              onPressed: () => answerOnce(context),
               child: const Text('Close'),
             ),
           ),
         ],
       );
     }
-    return _blockWhile(
-      _importing,
-      AlertDialog(
+    return _CancelUnless(
+      () => _importing,
+      child: AlertDialog(
         title: title,
         scrollable: true,
         content: Column(
@@ -631,7 +656,9 @@ class _ImportDialogState extends State<_ImportDialog> {
             identifier: 'import-cancel',
             child: TextButton(
               autofocus: true,
-              onPressed: _importing ? null : () => Navigator.of(context).pop(),
+              onPressed: _importing
+                  ? null
+                  : () => _CancelUnless.cancel(context, _importing),
               child: const Text('Cancel'),
             ),
           ),
@@ -672,6 +699,7 @@ class _DeleteEverythingDialogState extends State<_DeleteEverythingDialog> {
   late final int _snippetCount = widget.service.snippets.items.length;
 
   Future<void> _run() async {
+    if (_deleting || !isOnTop(context)) return;
     setState(() {
       _deleting = true;
       _failed = false;
@@ -710,7 +738,7 @@ class _DeleteEverythingDialogState extends State<_DeleteEverythingDialog> {
       return PopScope(
         canPop: false,
         onPopInvokedWithResult: (didPop, _) {
-          if (!didPop) Navigator.of(context).pop(true);
+          if (!didPop) answerOnce(context, true);
         },
         child: AlertDialog(
           content: Semantics(
@@ -723,7 +751,7 @@ class _DeleteEverythingDialogState extends State<_DeleteEverythingDialog> {
               identifier: 'delete-everything-ok',
               child: FilledButton(
                 autofocus: true,
-                onPressed: () => Navigator.of(context).pop(true),
+                onPressed: () => answerOnce(context, true),
                 child: const Text('OK'),
               ),
             ),
@@ -732,9 +760,9 @@ class _DeleteEverythingDialogState extends State<_DeleteEverythingDialog> {
       );
     }
     final history = _history == 1 ? '1 item' : '$_history items';
-    return _blockWhile(
-      _deleting,
-      AlertDialog(
+    return _CancelUnless(
+      () => _deleting,
+      child: AlertDialog(
         title: const Text(_kDeleteTitle),
         scrollable: true,
         content: Column(
@@ -758,7 +786,7 @@ class _DeleteEverythingDialogState extends State<_DeleteEverythingDialog> {
               autofocus: true,
               onPressed: _deleting
                   ? null
-                  : () => Navigator.of(context).pop(false),
+                  : () => _CancelUnless.cancel(context, _deleting),
               child: const Text('Cancel'),
             ),
           ),
