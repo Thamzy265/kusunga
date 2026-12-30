@@ -742,6 +742,16 @@ class _TypeFieldState extends State<_TypeField> {
     super.dispose();
   }
 
+  /// With a modifier, Enter is not for the menu: Cmd+Enter and Ctrl+Enter
+  /// go on to the editor and save, as from every other field (M1.15).
+  static bool get _modifierPressed {
+    final keys = HardwareKeyboard.instance;
+    return keys.isMetaPressed ||
+        keys.isControlPressed ||
+        keys.isAltPressed ||
+        keys.isShiftPressed;
+  }
+
   void _step(int by) {
     const all = SnippetType.values;
     final i = (all.indexOf(widget.value) + by).clamp(0, all.length - 1);
@@ -794,8 +804,9 @@ class _TypeFieldState extends State<_TypeField> {
             _step(1);
           } else if (key == LogicalKeyboardKey.arrowUp) {
             _step(-1);
-          } else if (key == LogicalKeyboardKey.enter ||
-              key == LogicalKeyboardKey.space) {
+          } else if ((key == LogicalKeyboardKey.enter ||
+                  key == LogicalKeyboardKey.space) &&
+              !_modifierPressed) {
             _open();
           } else {
             return KeyEventResult.ignored;
