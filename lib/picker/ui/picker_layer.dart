@@ -93,7 +93,7 @@ class _PickerLayerState extends State<PickerLayer> {
     if (was == WindowMode.manage) {
       // At once, not in the next frame: a key that is already on its way must
       // not reach what is being hidden.
-      _place ??= _Place.now();
+      _place ??= _Place.now(_gate);
       _gate.descendantsAreFocusable = false;
       if (WidgetsBinding.instance.schedulerPhase !=
           SchedulerPhase.persistentCallbacks) {
@@ -118,12 +118,26 @@ class _PickerLayerState extends State<PickerLayer> {
     final context = top is ModalRoute
         ? (top as ModalRoute).subtreeContext
         : null;
-    final scope = context == null ? null : FocusScope.of(context);
-    if (scope == null || place.isIn(scope)) return place.restore();
-    // What had the focus has closed, or something has opened over it.
+    // A route that is not built yet takes the focus itself when it is.
+    if (context == null) return place.restore();
+    final scope = FocusScope.of(context);
     final start = top!.isFirst ? null : _autofocusIn(scope);
-    (scope.focusedChild ?? start ?? scope).requestFocus();
+    if (place.isIn(scope)) {
+      // A dialog without a focus gets it on its usual button, which may have
+      // come while it was hidden. Not on a field: that would select its text.
+      return place.isJust(scope) && start != null && !_isField(start)
+          ? start.requestFocus()
+          : place.restore();
+    }
+    // What had the focus has gone or can't have it now, or something has
+    // opened over it. The scope itself is enough for Tab to work.
+    final last = scope.focusedChild;
+    (last != null && last.canRequestFocus ? last : start ?? scope)
+        .requestFocus();
   }
+
+  static bool _isField(FocusNode node) =>
+      node.context?.findAncestorStateOfType<EditableTextState>() != null;
 
   /// The control that a dialog or page wanted to start with: it could not take
   /// the focus while it was hidden.
@@ -189,8 +203,17 @@ class _Place {
   _Place._(this._node, this._field, this._scrolls)
     : _value = _field?.widget.controller.value;
 
-  factory _Place.now() {
-    final node = FocusManager.instance.primaryFocus;
+  /// The place in the main window, which is all under [window].
+  factory _Place.now(FocusNode window) {
+    var node = FocusManager.instance.primaryFocus;
+    if (node == null || !window.descendants.contains(node)) {
+      // While Kusunga is in the background Flutter gives nothing the focus,
+      // but each scope still knows what had it.
+      node = window.enclosingScope;
+      while (node is FocusScopeNode && node.focusedChild != null) {
+        node = node.focusedChild;
+      }
+    }
     final context = node?.context;
     final field = context?.findAncestorStateOfType<EditableTextState>();
     final scrolls = <(ScrollableState, double)>[];
@@ -227,18 +250,22 @@ class _Place {
   final TextEditingValue? _value;
   final List<(ScrollableState, double)> _scrolls;
 
-  /// It is still there, can have the focus, and is in [scope].
+  /// It is still there, can have the focus, and is in [scope]. The scope is
+  /// asked, not the node: a node that has gone keeps its old context and
+  /// ancestors, and takes a request for the focus without an effect.
   bool isIn(FocusScopeNode scope) {
     final node = _node;
     return node != null &&
-        node.context != null &&
-        node.canRequestFocus &&
-        (node == scope || node.ancestors.contains(scope));
+        (node == scope || scope.descendants.contains(node)) &&
+        node.canRequestFocus;
   }
+
+  /// Nothing in [scope] had the focus, only [scope] itself.
+  bool isJust(FocusScopeNode scope) => _node == scope;
 
   void restore() {
     final node = _node;
-    if (node == null || node.context == null) return;
+    if (node == null || !isIn(FocusManager.instance.rootScope)) return;
     node.requestFocus();
     final field = _field;
     if (field == null || !field.mounted) return;
