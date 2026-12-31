@@ -1,3 +1,4 @@
+import Carbon.HIToolbox
 import Cocoa
 import XCTest
 
@@ -295,9 +296,77 @@ class PendingAccentKeyTests: XCTestCase {
     XCTAssertEqual(view.keysTaken, 1, "an ordinary key is Flutter's")
   }
 
+  /// Every key of the keyboard with every set of modifiers: with an accent
+  /// pending, the item done is the one the menu itself does for that key.
+  /// Fn (`.maskSecondaryFn`) is not in the sets: the menu does nothing for
+  /// Fn+Cmd+Q, and this code, which leaves Fn out of its mask, quits.
+  func testEveryKeyIsDoneAsTheMenuDoesIt() throws {
+    let handled = ["quit", "close", "hide", "minimise"]
+    let flagSets: [CGEventFlags] = [
+      .maskCommand, [.maskCommand, .maskShift], [.maskCommand, .maskAlternate],
+      [.maskCommand, .maskControl], [.maskCommand, .maskAlphaShift],
+      [.maskCommand, .maskShift, .maskAlphaShift],
+      [.maskCommand, .maskNumericPad],
+    ]
+    var found: Set<String> = []
+    for flags in flagSets {
+      for code in UInt16(0)..<128 {
+        let cg = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true))
+        cg.flags = flags
+        guard let real = NSEvent(cgEvent: cg), real.type == .keyDown else { continue }
+        target.done = []
+        // AppKit throws for a key with no characters at all.
+        if real.characters?.isEmpty == false { _ = menu.performKeyEquivalent(with: real) }
+        let byTheMenu = target.done.filter(handled.contains)
+
+        target.done = []
+        let pending = event(
+          keyCode: code, real.modifierFlags, characters: "´" + (real.characters ?? ""))
+        if let (owner, index) = PendingAccentKeys.item(for: pending, in: menu) {
+          owner.performActionForItem(at: index)
+        }
+        XCTAssertEqual(target.done, byTheMenu, "key \(code), flags \(flags.rawValue)")
+        found.formUnion(target.done)
+      }
+    }
+    XCTAssertEqual(found, Set(handled), "the comparison is not of nothing with nothing")
+  }
+
+  func testTheEditKeysStayWithFlutter() {
+    let edit: [(String, String)] = [
+      ("x", "cut:"), ("v", "paste:"), ("z", "undo:"), ("a", "selectAll:"),
+    ]
+    for (letter, action) in edit {
+      let item = menu.items[1].submenu!.addItem(
+        withTitle: letter, action: NSSelectorFromString(action), keyEquivalent: letter)
+      item.target = target
+    }
+    for (letter, _) in edit { assertLeftAlone(key(letter), "Cmd+\(letter)") }
+  }
+
+  /// The keys that start an accent with Option on the keyboard layout in use,
+  /// asked of the layout itself, apart from the app and its text input.
+  private func accentKeys() throws -> [UInt16] {
+    let source = try XCTUnwrap(TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue())
+    let pointer = try XCTUnwrap(TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData))
+    let data = Unmanaged<CFData>.fromOpaque(pointer).takeUnretainedValue() as Data
+    return data.withUnsafeBytes { bytes in
+      let layout = bytes.bindMemory(to: UCKeyboardLayout.self).baseAddress!
+      return (UInt16(0)..<50).filter { code in
+        var state: UInt32 = 0
+        var length = 0
+        var characters = [UniChar](repeating: 0, count: 8)
+        UCKeyTranslate(
+          layout, code, UInt16(kUCKeyActionDown), UInt32(optionKey >> 8), UInt32(LMGetKbdType()),
+          0, &state, 8, &length, &characters)
+        return state != 0
+      }
+    }
+  }
+
   /// Real key events, through the app and macOS's own text input, as when a
-  /// person types: Option+E, then the Cmd key. Only which window has the
-  /// keyboard is made up, because no window here is shown.
+  /// person types: an Option accent (Option+E, for one), then the Cmd key.
+  /// Only which window has the keyboard is made up, as none here is shown.
   func testRealKeysThroughTheApp() throws {
     let window = KeyWindow(
       contentRect: NSRect(x: 0, y: 0, width: 200, height: 200), styleMask: [.titled],
@@ -324,19 +393,32 @@ class PendingAccentKeyTests: XCTestCase {
       app.sendEvent(try XCTUnwrap(NSEvent(cgEvent: event)))
     }
 
-    for (letter, name) in [("q", "quit"), ("w", "close"), ("h", "hide"), ("m", "minimise")] {
-      (view.text, view.marked, view.keysTaken) = ("caf", "", 0)
-      (target.done, target.textWhenDone) = ([], [])
-      view.realContext!.activate()
-      try press(keyCode("e"), .maskAlternate)
-      try XCTSkipUnless(view.hasMarkedText(), "Option+E left no accent: another layout or macOS?")
-      let accent = view.marked
+    let dead = try accentKeys()
+    try XCTSkipIf(dead.isEmpty, "this keyboard layout has no Option accent")
+    for deadKey in dead {
+      for (letter, name) in [("q", "quit"), ("w", "close"), ("h", "hide"), ("m", "minimise")] {
+        let what = "Option key \(deadKey), then Cmd+\(letter)"
+        (view.text, view.marked, view.keysTaken) = ("caf", "", 0)
+        (target.done, target.textWhenDone) = ([], [])
+        view.realContext!.activate()
+        try press(deadKey, .maskAlternate)
+        // Not a skip: the layout has an accent here, so no accent means that
+        // this test no longer reaches the text input (the private names in
+        // KeyApp and KeyWindow) and proves nothing.
+        guard view.hasMarkedText() else { return XCTFail("\(what): no accent is pending") }
+        let accent = view.marked
 
-      try press(keyCode(letter), .maskCommand)
-      XCTAssertEqual(target.done, [name], "the first press")
-      XCTAssertEqual(target.textWhenDone, ["caf" + accent], "the accent is kept")
-      XCTAssertEqual(view.keysTaken, 0, "Flutter must not get the key as well")
-      XCTAssertFalse(view.hasMarkedText())
+        try press(keyCode(letter), .maskCommand)
+        XCTAssertEqual(target.done, [name], "\(what): the first press")
+        XCTAssertEqual(target.textWhenDone, ["caf" + accent], "\(what): the accent is kept")
+        XCTAssertEqual(view.keysTaken, 0, "\(what): Flutter must not get the key as well")
+        XCTAssertFalse(view.hasMarkedText(), what)
+
+        // Nothing of the accent is left to join the next letter.
+        try press(keyCode("a"), [])
+        XCTAssertEqual(view.text, "caf" + accent + "a", "\(what), then a")
+        XCTAssertEqual(target.done, [name], "\(what): once")
+      }
     }
   }
 }
