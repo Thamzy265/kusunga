@@ -40,9 +40,10 @@ struct PendingAccentKeys {
   /// The enabled item of [actions] that has the key of [event], and its menu.
   static func item(for event: NSEvent, in menu: NSMenu) -> (NSMenu, Int)? {
     let mask: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
-    // With Cmd, `characters` is the letter that menus go by on every layout,
-    // without Caps Lock.
-    guard let key = event.characters, !key.isEmpty else { return nil }
+    // The letter that menus go by: the one the key has with Cmd, without Caps
+    // Lock. Not `characters`: that has the accent in it too ("´q").
+    guard let key = event.characters(byApplyingModifiers: .command), !key.isEmpty
+    else { return nil }
     menu.update()
     for (index, item) in menu.items.enumerated() {
       if let submenu = item.submenu {

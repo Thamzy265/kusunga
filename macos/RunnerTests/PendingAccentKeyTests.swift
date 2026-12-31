@@ -13,16 +13,23 @@ class PendingAccentKeyTests: XCTestCase {
     var marked = ""
     var keysTaken = 0
     lazy var context = Context(client: self)
+    /// macOS's own text input, for the test with real key events.
+    var realContext: NSTextInputContext?
 
     override var acceptsFirstResponder: Bool { true }
-    override var inputContext: NSTextInputContext? { context }
+    override var inputContext: NSTextInputContext? { realContext ?? context }
+    override func keyDown(with event: NSEvent) { _ = realContext?.handleEvent(event) }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
       keysTaken += 1
+      _ = realContext?.handleEvent(event)
       return true
     }
 
+    private func plain(_ string: Any) -> String {
+      (string as? NSAttributedString)?.string ?? string as! String
+    }
     func insertText(_ string: Any, replacementRange: NSRange) {
-      text += string as! String
+      text += plain(string)
       marked = ""
     }
     func unmarkText() {
@@ -31,7 +38,7 @@ class PendingAccentKeyTests: XCTestCase {
     }
     func hasMarkedText() -> Bool { !marked.isEmpty }
     func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-      marked = string as! String
+      marked = plain(string)
     }
     func selectedRange() -> NSRange { NSRange(location: 0, length: 0) }
     func markedRange() -> NSRange { NSRange(location: 0, length: marked.count) }
@@ -121,11 +128,26 @@ class PendingAccentKeyTests: XCTestCase {
       typesWithKeyboardLayout: { [unowned self] in self.layout })
   }
 
-  private func key(_ letter: String, _ flags: NSEvent.ModifierFlags = .command) -> NSEvent {
+  /// The key that has [letter] on the keyboard layout in use.
+  private func keyCode(_ letter: String) -> UInt16 {
+    (0..<50).first {
+      event(keyCode: $0, .command).characters(byApplyingModifiers: .command) == letter
+    }!
+  }
+
+  private func event(
+    _ type: NSEvent.EventType = .keyDown, keyCode: UInt16, _ flags: NSEvent.ModifierFlags,
+    characters: String = ""
+  ) -> NSEvent {
     NSEvent.keyEvent(
-      with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
-      context: nil, characters: letter, charactersIgnoringModifiers: letter, isARepeat: false,
-      keyCode: 0)!
+      with: type, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
+      context: nil, characters: characters, charactersIgnoringModifiers: characters,
+      isARepeat: false, keyCode: keyCode)!
+  }
+
+  /// As macOS makes it: the characters of a key also have the accent that waits.
+  private func key(_ letter: String, _ flags: NSEvent.ModifierFlags = .command) -> NSEvent {
+    event(keyCode: keyCode(letter.lowercased()), flags, characters: view.marked + letter)
   }
 
   /// Nothing was done, and the key goes on as always.
@@ -154,6 +176,12 @@ class PendingAccentKeyTests: XCTestCase {
   func testCapsLockChangesNothing() {
     XCTAssertTrue(keys.perform(key("Q", [.command, .capsLock]), in: view))
     XCTAssertEqual(target.done, ["quit"])
+  }
+
+  /// Some layouts join the two: "ẃ" (ABC - Extended).
+  func testAnAccentThatJoinsTheLetterChangesNothing() {
+    XCTAssertTrue(keys.perform(event(keyCode: keyCode("w"), .command, characters: "ẃ"), in: view))
+    XCTAssertEqual(target.done, ["close"])
   }
 
   func testASecondPressIsAnOrdinaryKey() {
@@ -187,7 +215,7 @@ class PendingAccentKeyTests: XCTestCase {
     assertLeftAlone(key("q", [.command, .shift]), "Shift+Cmd+Q")
     assertLeftAlone(key("q", [.command, .control]), "Ctrl+Cmd+Q")
     assertLeftAlone(key("q", []), "q")
-    assertLeftAlone(key("", .command), "a dead key")
+    assertLeftAlone(event(keyCode: 127, .command), "a key without a letter")
   }
 
   func testADisabledOrMissingItemIsAsBefore() {
@@ -217,11 +245,8 @@ class PendingAccentKeyTests: XCTestCase {
   }
 
   func testAKeyReleaseIsLeftAlone() {
-    let release = NSEvent.keyEvent(
-      with: .keyUp, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: 0,
-      context: nil, characters: "q", charactersIgnoringModifiers: "q", isARepeat: false,
-      keyCode: 0)!
-    assertLeftAlone(release, "a key release")
+    assertLeftAlone(
+      event(.keyUp, keyCode: keyCode("q"), .command, characters: "q"), "a key release")
   }
 
   /// Real events also say which Cmd key it was, and keypads and function keys
@@ -269,4 +294,65 @@ class PendingAccentKeyTests: XCTestCase {
     XCTAssertEqual(target.done, ["quit"])
     XCTAssertEqual(view.keysTaken, 1, "an ordinary key is Flutter's")
   }
+
+  /// Real key events, through the app and macOS's own text input, as when a
+  /// person types: Option+E, then the Cmd key. Only which window has the
+  /// keyboard is made up, because no window here is shown.
+  func testRealKeysThroughTheApp() throws {
+    let window = KeyWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 200, height: 200), styleMask: [.titled],
+      backing: .buffered, defer: true)
+    window.pendingAccentKeys = keys
+    window.contentView!.addSubview(view)
+    XCTAssertTrue(window.makeFirstResponder(view))
+    view.realContext = NSTextInputContext(client: view)
+
+    let app = NSApplication.shared
+    let (appClass, appMenu): (AnyClass, NSMenu?) = (object_getClass(app)!, app.mainMenu)
+    app.mainMenu = menu  // A key that gets past the window ends here.
+    object_setClass(app, KeyApp.self)
+    windowWithKeyboard = window
+    defer {
+      windowWithKeyboard = nil
+      object_setClass(app, appClass)
+      app.mainMenu = appMenu
+      view.realContext?.deactivate()
+    }
+    func press(_ code: UInt16, _ flags: CGEventFlags) throws {
+      let event = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true))
+      event.flags = flags
+      app.sendEvent(try XCTUnwrap(NSEvent(cgEvent: event)))
+    }
+
+    for (letter, name) in [("q", "quit"), ("w", "close"), ("h", "hide"), ("m", "minimise")] {
+      (view.text, view.marked, view.keysTaken) = ("caf", "", 0)
+      (target.done, target.textWhenDone) = ([], [])
+      view.realContext!.activate()
+      try press(keyCode("e"), .maskAlternate)
+      try XCTSkipUnless(view.hasMarkedText(), "Option+E left no accent: another layout or macOS?")
+      let accent = view.marked
+
+      try press(keyCode(letter), .maskCommand)
+      XCTAssertEqual(target.done, [name], "the first press")
+      XCTAssertEqual(target.textWhenDone, ["caf" + accent], "the accent is kept")
+      XCTAssertEqual(view.keysTaken, 0, "Flutter must not get the key as well")
+      XCTAssertFalse(view.hasMarkedText())
+    }
+  }
+}
+
+/// The window that has the keyboard in testRealKeysThroughTheApp.
+private weak var windowWithKeyboard: NSWindow?
+
+/// AppKit's own questions (private names) about the window that has the
+/// keyboard, answered for a window that is not shown in an app that need not be
+/// active.
+private class KeyApp: NSApplication {
+  @objc(_keyWindow) func hasKeyboard() -> NSWindow? { windowWithKeyboard }
+  override var keyWindow: NSWindow? { windowWithKeyboard }
+  override var isActive: Bool { true }
+}
+private class KeyWindow: MainFlutterWindow {
+  @objc(_hasActiveAppearance) func looksActive() -> Bool { true }
+  @objc(_allowsActiveInputContext) func takesText() -> Bool { true }
 }
