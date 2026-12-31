@@ -171,10 +171,10 @@ final class PickerWindowController {
   /// responder (a changed window style can drop it).
   ///
   /// A text field that has the keyboard keeps it. Flutter gives it to the
-  /// search field while the window takes the picker's shape, and only there can
-  /// macOS show an accent that waits for its letter: with the keyboard at the
-  /// Flutter view the accent was not drawn, and the first Cmd+Q after it did
-  /// nothing (M1.15 F2).
+  /// search field, most often while the window takes the picker's shape, and
+  /// only there can macOS show an accent that waits for its letter: with the
+  /// keyboard at the Flutter view the accent was not drawn, and the first Cmd+Q
+  /// after it did nothing (M1.15 F2).
   private func takeKeyboard() {
     activateApp()
     window.makeKeyAndOrderFront(nil)
@@ -209,7 +209,16 @@ final class PickerWindowController {
     saveIfNeeded()
     mode = .picker
     window.ignoresMouseEvents = false
+    let field = window.firstResponder as? (NSView & NSTextInputClient)
     applySmallShape(frame: PickerGeometry.pickerFrame(in: screenFrame()))
+    // Flutter can have shown the search field already, and then the changed
+    // window style dropped it. Not if it is gone, or if a field has the
+    // keyboard by now.
+    if let field = field, field.window === window,
+      !(window.firstResponder is NSTextInputClient)
+    {
+      window.makeFirstResponder(field)
+    }
     takeKeyboard()
     retryTakingKeyboard(target: target)
   }

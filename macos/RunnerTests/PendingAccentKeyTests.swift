@@ -449,25 +449,28 @@ class PendingAccentKeyTests: XCTestCase {
   }
 
   /// The picker's window. Flutter shows the search field, which takes the
-  /// keyboard, while the window changes to the picker's shape.
-  private func pickerWindow(searchField: Bool) -> (KeyWindow, PickerWindowController) {
+  /// keyboard, while the window changes to the picker's shape; [meanwhile] is
+  /// what else Flutter does then.
+  private func pickerWindow(searchField: Bool, meanwhile: @escaping () -> Void = {})
+    -> (KeyWindow, PickerWindowController)
+  {
     let window = KeyWindow(
       contentRect: NSRect(x: 0, y: 0, width: 800, height: 632), styleMask: [.titled],
       backing: .buffered, defer: true)
     window.pendingAccentKeys = keys
     let flutter = FlutterViewController()
     window.contentViewController = flutter
-    if searchField {
-      var token: NSObjectProtocol?
-      token = NotificationCenter.default.addObserver(
-        forName: NSView.frameDidChangeNotification, object: flutter.view, queue: nil
-      ) { [unowned self] _ in
-        guard let observer = token else { return }
-        NotificationCenter.default.removeObserver(observer)
-        token = nil
-        flutter.view.addSubview(self.view)
-        window.makeFirstResponder(self.view)
-      }
+    var token: NSObjectProtocol?
+    token = NotificationCenter.default.addObserver(
+      forName: NSView.frameDidChangeNotification, object: flutter.view, queue: nil
+    ) { [unowned self] _ in
+      guard let observer = token else { return }
+      NotificationCenter.default.removeObserver(observer)
+      token = nil
+      meanwhile()
+      if !searchField { return }
+      flutter.view.addSubview(self.view)
+      window.makeFirstResponder(self.view)
     }
     return (
       window, PickerWindowController(window: window, viewController: flutter, activateApp: {})
@@ -483,7 +486,64 @@ class PendingAccentKeyTests: XCTestCase {
       window.firstResponder === view, "\(String(describing: window.firstResponder))")
     picker.retakeKeyboard()  // The app the picker came from quit.
     XCTAssertTrue(window.firstResponder === view, "asked for the keyboard again")
+    try assertAnAccentThenCmdQQuits(in: window)
+  }
 
+  /// Flutter can also show the search field before the window changes. The
+  /// change of style drops the keyboard then, and the field gets it back.
+  func testASearchFieldThatWasThereFirstGetsTheKeyboardBack() throws {
+    let (window, picker) = pickerWindow(searchField: false)
+    window.contentViewController!.view.addSubview(view)
+    XCTAssertTrue(window.makeFirstResponder(view))
+    picker.enterPicker(target: nil)
+    XCTAssertTrue(
+      window.firstResponder === view, "\(String(describing: window.firstResponder))")
+    try assertAnAccentThenCmdQQuits(in: window)
+  }
+
+  /// The field that had the keyboard is gone (an editor behind the picker):
+  /// Flutter's view gets it, or the search field if there is one by then.
+  func testAFieldThatLetGoMeanwhileDoesNotGetTheKeyboardBack() {
+    for searchField in [false, true] {
+      let editor = TextView()
+      let (window, picker) = pickerWindow(
+        searchField: searchField, meanwhile: { editor.removeFromSuperview() })
+      let flutter = window.contentViewController!.view
+      flutter.addSubview(editor)
+      XCTAssertTrue(window.makeFirstResponder(editor))
+      picker.enterPicker(target: nil)
+      XCTAssertTrue(
+        window.firstResponder === (searchField ? view : flutter),
+        "search field \(searchField): \(String(describing: window.firstResponder))")
+      view.removeFromSuperview()
+    }
+  }
+
+  /// The search field that came meanwhile keeps the keyboard, also when the
+  /// field that had it before is still there.
+  func testTheFieldBeforeDoesNotTakeTheKeyboardFromTheSearchField() {
+    let editor = TextView()
+    let (window, picker) = pickerWindow(searchField: true)
+    window.contentViewController!.view.addSubview(editor)
+    XCTAssertTrue(window.makeFirstResponder(editor))
+    picker.enterPicker(target: nil)
+    XCTAssertTrue(
+      window.firstResponder === view, "\(String(describing: window.firstResponder))")
+  }
+
+  /// The toast takes no keys, so it gives no field the keyboard.
+  func testTheToastGivesNoFieldTheKeyboard() {
+    let (window, picker) = pickerWindow(searchField: false)
+    window.contentViewController!.view.addSubview(view)
+    XCTAssertTrue(window.makeFirstResponder(view))
+    picker.showToast()
+    XCTAssertFalse(window.firstResponder === view)
+    picker.hideToast()
+    XCTAssertTrue(window.firstResponder === window.contentViewController!.view)
+  }
+
+  /// The accent is in the field that has the keyboard, and Cmd+Q works at once.
+  private func assertAnAccentThenCmdQQuits(in window: NSWindow) throws {
     let dead = try accentKeys()
     try XCTSkipIf(dead.isEmpty, "this keyboard layout has no Option accent")
     try withRealKeys(in: window) { press in
@@ -561,5 +621,6 @@ private class KeyWindow: MainFlutterWindow {
   // Never shown, also when the picker's code asks for it.
   override func makeKeyAndOrderFront(_ sender: Any?) {}
   override func orderFront(_ sender: Any?) {}
+  override func orderFrontRegardless() {}
   override func orderOut(_ sender: Any?) {}
 }
