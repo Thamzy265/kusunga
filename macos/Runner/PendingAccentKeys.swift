@@ -41,7 +41,9 @@ struct PendingAccentKeys {
   static func item(for event: NSEvent, in menu: NSMenu) -> (NSMenu, Int)? {
     let mask: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
     // The letter that menus go by: the one the key has with Cmd, without Caps
-    // Lock. Not `characters`: that has the accent in it too ("´q").
+    // Lock. Not `characters`: that has the accent in it too ("´q"). And not the
+    // plain letter: with Dvorak - QWERTY ⌘, Russian or Greek, for example, the
+    // key that is Q with Cmd types "'", "й" or ";" without it.
     guard let key = event.characters(byApplyingModifiers: .command), !key.isEmpty
     else { return nil }
     menu.update()

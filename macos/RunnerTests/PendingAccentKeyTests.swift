@@ -185,6 +185,23 @@ class PendingAccentKeyTests: XCTestCase {
     XCTAssertEqual(target.done, ["close"])
   }
 
+  /// The Q of Dvorak - QWERTY ⌘: "q" with Cmd, "'" without. A made-up event,
+  /// because a test can't change the keyboard layout.
+  private class DvorakQwertyQ: NSEvent {
+    override var type: NSEvent.EventType { .keyDown }
+    override var modifierFlags: NSEvent.ModifierFlags { .command }
+    override var characters: String? { "´q" }
+    override var charactersIgnoringModifiers: String? { "'" }
+    override func characters(byApplyingModifiers flags: NSEvent.ModifierFlags) -> String? {
+      flags == .command ? "q" : "'"
+    }
+  }
+
+  func testTheLetterIsTheOneTheKeyHasWithCmd() {
+    XCTAssertTrue(keys.perform(DvorakQwertyQ(), in: view))
+    XCTAssertEqual(target.done, ["quit"])
+  }
+
   func testASecondPressIsAnOrdinaryKey() {
     XCTAssertTrue(keys.perform(key("w"), in: view))
     XCTAssertFalse(keys.perform(key("w"), in: view), "no accent any more: Flutter gets the key")
