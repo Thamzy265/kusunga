@@ -506,6 +506,42 @@ class PendingAccentKeyTests: XCTestCase {
       window.firstResponder === window.contentViewController!.view,
       "\(String(describing: window.firstResponder))")
   }
+
+  /// Only a text input keeps the keyboard: any other view that has it gives it
+  /// to Flutter's view, or typing would not reach the search field.
+  func testThePickerTakesTheKeyboardFromAViewThatTakesNoText() {
+    let (window, picker) = pickerWindow(searchField: false)
+    picker.enterPicker(target: nil)
+    // After the change of shape, which drops the keyboard by itself.
+    let other = KeyboardView()
+    window.contentViewController!.view.addSubview(other)
+    XCTAssertTrue(window.makeFirstResponder(other))
+    picker.retakeKeyboard()
+    XCTAssertTrue(
+      window.firstResponder === window.contentViewController!.view,
+      "\(String(describing: window.firstResponder))")
+  }
+
+  /// Back from the picker the window changes its style again, and the keyboard
+  /// goes to Flutter's view: the text input of the picker's search field, which
+  /// is going away, does not keep it.
+  func testBackFromThePickerTheSearchFieldDoesNotKeepTheKeyboard() {
+    for activate in [true, false] {
+      let (window, picker) = pickerWindow(searchField: true)
+      picker.enterPicker(target: nil)
+      XCTAssertTrue(window.firstResponder === view, "activate \(activate)")
+      picker.leavePicker(showManage: true, activate: activate)
+      XCTAssertTrue(
+        window.firstResponder === window.contentViewController!.view,
+        "activate \(activate): \(String(describing: window.firstResponder))")
+      view.removeFromSuperview()
+    }
+  }
+}
+
+/// A view that can have the keyboard and takes no text.
+private class KeyboardView: NSView {
+  override var acceptsFirstResponder: Bool { true }
 }
 
 /// The window that has the keyboard in the tests with real keys.

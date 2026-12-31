@@ -1,0 +1,218 @@
+// M1.15 F2, the keys around an accent in the picker's search field. The order
+// is the real one: Flutter is offered the key first, and only a key it leaves
+// alone reaches macOS, which finishes the accent and then sends the key's own
+// command (`performSelectors`, or the field's action for Enter).
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kusunga/picker/picker_controller.dart';
+
+import '../../support/whole_app.dart';
+
+void main() {
+  final onWindows = TargetPlatformVariant.only(TargetPlatform.windows);
+
+  Future<WholeApp> picker(
+    WidgetTester tester, {
+    List<String> copies = const ['a´b', 'newest'],
+  }) async {
+    final app = WholeApp(tester);
+    await app.show(items: 0);
+    copies.forEach(app.source.copy);
+    await app.openPicker();
+    return app;
+  }
+
+  Future<void> type(
+    WidgetTester tester,
+    String text, {
+    bool waits = false,
+    int marked = 1,
+  }) async {
+    tester.testTextInput.updateEditingValue(
+      TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(offset: text.length),
+        composing: waits
+            ? TextRange(start: text.length - marked, end: text.length)
+            : TextRange.empty,
+      ),
+    );
+    await tester.pump();
+  }
+
+  Future<void> command(WidgetTester tester, String selector) async {
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      SystemChannels.textInput.name,
+      SystemChannels.textInput.codec.encodeMethodCall(
+        MethodCall('TextInputClient.performSelectors', [
+          -1,
+          [selector],
+        ]),
+      ),
+      (_) {},
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> done(WidgetTester tester) async {
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+  }
+
+  /// True if Flutter kept the key, so macOS never sees it.
+  Future<bool> press(WidgetTester tester, LogicalKeyboardKey key) async {
+    final kept = await tester.sendKeyDownEvent(key);
+    await tester.sendKeyUpEvent(key);
+    await tester.pumpAndSettle();
+    return kept;
+  }
+
+  List<String> pasted(WholeApp app) => [
+    for (final p in app.port.pastes) p.text,
+  ];
+  int closes(WholeApp app) => app.port.calls.where((c) => c == 'close').length;
+  bool searchHasFocus(WidgetTester tester) => tester
+      .state<EditableTextState>(find.byType(EditableText).last)
+      .widget
+      .focusNode
+      .hasPrimaryFocus;
+
+  const keys = {
+    'Esc': LogicalKeyboardKey.escape,
+    'Enter': LogicalKeyboardKey.enter,
+    'keypad Enter': LogicalKeyboardKey.numpadEnter,
+  };
+
+  for (final MapEntry(key: name, value: key) in keys.entries) {
+    testWidgets(
+      '$name is left to macOS while an accent or an input method composes',
+      (tester) async {
+        final app = await picker(tester);
+        for (final (text, marked) in [('´', 1), ('にほん', 3)]) {
+          await type(tester, text, waits: true, marked: marked);
+          expect(await press(tester, key), isFalse, reason: text);
+          expect(app.picker.mode, WindowMode.picker);
+          expect(pasted(app), isEmpty);
+          expect(closes(app), 0);
+        }
+      },
+      variant: onMac,
+    );
+
+    testWidgets('$name without an accent stays with Flutter and acts once', (
+      tester,
+    ) async {
+      final app = await picker(tester);
+      // Kept, so macOS cannot send the command for it as well.
+      expect(await press(tester, key), isTrue);
+      final esc = key == LogicalKeyboardKey.escape;
+      expect(closes(app), esc ? 1 : 0);
+      expect(pasted(app), esc ? isEmpty : ['newest']);
+    }, variant: onMac);
+  }
+
+  testWidgets('Esc with an accent pending closes once, and only the picker', (
+    tester,
+  ) async {
+    final app = await picker(tester);
+    await type(tester, '´', waits: true);
+    await press(tester, LogicalKeyboardKey.escape);
+    await type(tester, '´');
+    await command(tester, 'cancelOperation:');
+    // A second command, late: nothing is left to close.
+    await command(tester, 'cancelOperation:');
+    expect(app.picker.mode, WindowMode.manage);
+    expect(closes(app), 1);
+    expect(tester.takeException(), isNull);
+  }, variant: onMac);
+
+  testWidgets('a command for Esc does nothing while text is composed', (
+    tester,
+  ) async {
+    final app = await picker(tester);
+    await type(tester, 'にほん', waits: true, marked: 3);
+    await command(tester, 'cancelOperation:');
+    expect(app.picker.mode, WindowMode.picker);
+    expect(closes(app), 0);
+  }, variant: onMac);
+
+  testWidgets('Enter with an accent pending pastes the row that is shown', (
+    tester,
+  ) async {
+    final app = await picker(tester);
+    await type(tester, '´', waits: true);
+    expect(find.text('1 match'), findsOneWidget);
+    await press(tester, LogicalKeyboardKey.enter);
+    await type(tester, '´');
+    await done(tester);
+    expect(pasted(app), ['a´b']);
+  }, variant: onMac);
+
+  testWidgets('Enter with an accent that matches nothing pastes nothing and '
+      'the field keeps the keyboard', (tester) async {
+    final app = await picker(tester);
+    await type(tester, '˜', waits: true);
+    await press(tester, LogicalKeyboardKey.enter);
+    await type(tester, '˜');
+    await done(tester);
+    await done(tester);
+    expect(pasted(app), isEmpty);
+    expect(app.picker.mode, WindowMode.picker);
+    expect(searchHasFocus(tester), isTrue);
+    // The next Enter, with something to paste, still pastes it.
+    await type(tester, '');
+    await press(tester, LogicalKeyboardKey.enter);
+    expect(pasted(app), ['newest']);
+  }, variant: onMac);
+
+  testWidgets('Enter with an accent pending in an empty list pastes nothing', (
+    tester,
+  ) async {
+    final app = await picker(tester, copies: const []);
+    await type(tester, '´', waits: true);
+    await press(tester, LogicalKeyboardKey.enter);
+    await type(tester, '´');
+    await done(tester);
+    expect(pasted(app), isEmpty);
+    expect(searchHasFocus(tester), isTrue);
+    expect(tester.takeException(), isNull);
+  }, variant: onMac);
+
+  testWidgets('Enter on the Snippets tab pastes the snippet, once', (
+    tester,
+  ) async {
+    final app = await picker(tester);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await press(tester, LogicalKeyboardKey.tab);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await type(tester, 'é', waits: true);
+    await type(tester, '');
+    await done(tester);
+    expect(pasted(app), ['07700 900123']);
+  }, variant: onMac);
+
+  testWidgets('the field\'s Enter pastes the selected row, not the first', (
+    tester,
+  ) async {
+    final app = await picker(tester);
+    await press(tester, LogicalKeyboardKey.arrowDown);
+    await done(tester);
+    expect(pasted(app), ['a´b']);
+  }, variant: onMac);
+
+  testWidgets('on Windows the field has no Enter action of its own', (
+    tester,
+  ) async {
+    final app = await picker(tester);
+    expect(
+      tester
+          .widget<EditableText>(find.byType(EditableText).last)
+          .onEditingComplete,
+      isNull,
+    );
+    await done(tester);
+    expect(pasted(app), isEmpty);
+    expect(app.picker.mode, WindowMode.picker);
+  }, variant: onWindows);
+}
