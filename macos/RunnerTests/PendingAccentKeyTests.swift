@@ -519,6 +519,24 @@ class PendingAccentKeyTests: XCTestCase {
     }
   }
 
+  /// A field that left the window is not even offered the keyboard: what AppKit
+  /// does with a view that is in no window is not written down.
+  func testAFieldThatLeftTheWindowIsNotGivenTheKeyboard() {
+    let editor = TextView()
+    var window: KeyWindow!
+    let made = pickerWindow(
+      searchField: false,
+      meanwhile: {
+        editor.removeFromSuperview()
+        window.asked = []
+      })
+    window = made.0
+    window.contentViewController!.view.addSubview(editor)
+    XCTAssertTrue(window.makeFirstResponder(editor))
+    made.1.enterPicker(target: nil)
+    XCTAssertFalse(window.asked.contains { $0 === editor })
+  }
+
   /// The search field that came meanwhile keeps the keyboard, also when the
   /// field that had it before is still there.
   func testTheFieldBeforeDoesNotTakeTheKeyboardFromTheSearchField() {
@@ -616,6 +634,12 @@ private class KeyApp: NSApplication {
   override var isActive: Bool { true }
 }
 private class KeyWindow: MainFlutterWindow {
+  /// What the window was asked to give the keyboard to.
+  var asked: [NSResponder?] = []
+  override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+    asked.append(responder)
+    return super.makeFirstResponder(responder)
+  }
   @objc(_hasActiveAppearance) func looksActive() -> Bool { true }
   @objc(_allowsActiveInputContext) func takesText() -> Bool { true }
   // Never shown, also when the picker's code asks for it.

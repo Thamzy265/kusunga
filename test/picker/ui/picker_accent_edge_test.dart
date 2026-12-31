@@ -358,5 +358,93 @@ void main() {
         await app.openPicker();
       }
     }, variant: both);
+
+    testWidgets('a paste of nothing but control characters changes neither the '
+        'search nor the selected row', (tester) async {
+      final app = await picker(tester, copies: const ['ab 1', 'ab 2']);
+      await type(tester, 'ab');
+      await press(tester, LogicalKeyboardKey.arrowDown);
+      await paste(tester, '\u0001\u001F\u007F');
+      expect(search(tester).text, 'ab');
+      await press(tester, LogicalKeyboardKey.enter);
+      expect(pasted(app), ['ab 1']);
+    }, variant: both);
+
+    testWidgets('undo does not bring a hidden character back', (tester) async {
+      final app = await picker(tester);
+      // Undo keeps what was there every 500 ms.
+      await type(tester, 'a');
+      await tester.pump(const Duration(seconds: 1));
+      await send(
+        tester,
+        const TextEditingValue(
+          text: 'a´\u001F',
+          selection: TextSelection.collapsed(offset: 3),
+        ),
+      );
+      await tester.pump(const Duration(seconds: 1));
+      await type(tester, 'a´z');
+      await tester.pump(const Duration(seconds: 1));
+      final ctrl = defaultTargetPlatform == TargetPlatform.windows;
+      final modifier = ctrl
+          ? LogicalKeyboardKey.controlLeft
+          : LogicalKeyboardKey.metaLeft;
+      for (final expected in ['a´', 'a']) {
+        await tester.sendKeyDownEvent(modifier);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+        await tester.sendKeyUpEvent(modifier);
+        await tester.pumpAndSettle();
+        expect(search(tester).text, expected);
+        expect(find.text('1 match'), findsOneWidget, reason: expected);
+      }
+      await press(tester, LogicalKeyboardKey.enter);
+      expect(pasted(app), ['a´b']);
+    }, variant: both);
+
+    testWidgets('one inside composed text goes, and the rest stays composed', (
+      tester,
+    ) async {
+      await picker(tester);
+      await send(
+        tester,
+        const TextEditingValue(
+          text: 'xに\u001Fほy',
+          selection: TextSelection.collapsed(offset: 4),
+          composing: TextRange(start: 1, end: 4),
+        ),
+      );
+      expect(
+        search(tester),
+        const TextEditingValue(
+          text: 'xにほy',
+          selection: TextSelection.collapsed(offset: 3),
+          composing: TextRange(start: 1, end: 3),
+        ),
+      );
+    }, variant: both);
+
+    testWidgets('text copied with a colour code finds its item when pasted', (
+      tester,
+    ) async {
+      const coloured = '\u001B[31mred';
+      final app = await picker(tester, copies: const [coloured, 'newest']);
+      await paste(tester, coloured);
+      expect(search(tester).text, '[31mred');
+      await press(tester, LogicalKeyboardKey.enter);
+      expect(pasted(app), [coloured]);
+    }, variant: both);
+
+    testWidgets('the Snippets tab removes them too', (tester) async {
+      final app = await picker(tester);
+      final modifier = LogicalKeyboardKey.controlLeft;
+      await tester.sendKeyDownEvent(modifier);
+      await press(tester, LogicalKeyboardKey.tab);
+      await tester.sendKeyUpEvent(modifier);
+      await type(tester, 'Mob\u001F');
+      expect(search(tester).text, 'Mob');
+      expect(find.text('1 match'), findsOneWidget);
+      await press(tester, LogicalKeyboardKey.enter);
+      expect(pasted(app), ['07700 900123']);
+    }, variant: both);
   });
 }
