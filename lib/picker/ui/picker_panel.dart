@@ -563,6 +563,15 @@ class _SearchField extends StatelessWidget {
     required this.snippets,
   });
 
+  /// Control characters: nobody sees them in the field, and no item has them
+  /// as they are ([PickerSearch.display]), so they only empty the list. Flutter
+  /// puts one in on a Mac: Option+E, then Down twice, gives U+001F instead of
+  /// the accent. A pasted tab or line break stays: the search takes it for a
+  /// space (Flutter's one-line field has already removed U+000A).
+  static final _noControls = FilteringTextInputFormatter.deny(
+    RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]'),
+  );
+
   final TextEditingController controller;
   final FocusNode node;
   final ValueChanged<String> onChanged;
@@ -594,6 +603,7 @@ class _SearchField extends StatelessWidget {
           focusNode: node,
           autofocus: true,
           maxLines: 1,
+          inputFormatters: [_noControls],
           onChanged: onChanged,
           onEditingComplete: onEnter,
           style: KusungaTokens.body.copyWith(color: t.text),

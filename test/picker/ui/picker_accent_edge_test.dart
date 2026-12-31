@@ -2,6 +2,7 @@
 // is the real one: Flutter is offered the key first, and only a key it leaves
 // alone reaches macOS, which finishes the accent and then sends the key's own
 // command (`performSelectors`, or the field's action for Enter).
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,6 +12,10 @@ import '../../support/whole_app.dart';
 
 void main() {
   final onWindows = TargetPlatformVariant.only(TargetPlatform.windows);
+  const both = TargetPlatformVariant({
+    TargetPlatform.macOS,
+    TargetPlatform.windows,
+  });
 
   Future<WholeApp> picker(
     WidgetTester tester, {
@@ -215,4 +220,143 @@ void main() {
     expect(pasted(app), isEmpty);
     expect(app.picker.mode, WindowMode.picker);
   }, variant: onWindows);
+
+  // Review R4. After "a", Option+E and Down twice, Flutter's text input has
+  // U+001F (the Down key) in place of the accent.
+  group('invisible control characters', () {
+    TextEditingValue search(WidgetTester tester) => tester
+        .widget<EditableText>(find.byType(EditableText).last)
+        .controller
+        .value;
+
+    Future<void> send(WidgetTester tester, TextEditingValue value) async {
+      tester.testTextInput.updateEditingValue(value);
+      await tester.pump();
+    }
+
+    /// Cmd+V, or Ctrl+V on Windows, with a made-up clipboard.
+    Future<void> paste(WidgetTester tester, String text) async {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async => switch (call.method) {
+          'Clipboard.getData' => {'text': text},
+          'Clipboard.hasStrings' => {'value': true},
+          _ => null,
+        },
+      );
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      final ctrl = defaultTargetPlatform == TargetPlatform.windows;
+      final modifier = ctrl
+          ? LogicalKeyboardKey.controlLeft
+          : LogicalKeyboardKey.metaLeft;
+      await tester.sendKeyDownEvent(modifier);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+      await tester.sendKeyUpEvent(modifier);
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('Down twice after an accent leaves nothing hidden in the '
+        'search', (tester) async {
+      final app = await picker(tester);
+      await type(tester, 'a´', waits: true);
+      await type(tester, 'a\u001F');
+      expect(
+        search(tester),
+        const TextEditingValue(
+          text: 'a',
+          selection: TextSelection.collapsed(offset: 1),
+        ),
+      );
+      // macOS has the clean text as well, or it would come back.
+      expect(tester.testTextInput.editingState!['text'], 'a');
+      expect(find.text('1 match'), findsOneWidget);
+      await press(tester, LogicalKeyboardKey.enter);
+      expect(pasted(app), ['a´b']);
+    }, variant: both);
+
+    testWidgets('every one of them goes, and the cursor stays between the same '
+        'letters', (tester) async {
+      await picker(tester);
+      final hidden = [
+        for (var c = 0; c < 0x20; c++)
+          if (c != 0x09 && c != 0x0A && c != 0x0D) c,
+        0x7F,
+      ];
+      for (final c in hidden) {
+        await type(tester, 'ab');
+        final h = String.fromCharCode(c);
+        await send(
+          tester,
+          TextEditingValue(
+            text:
+                'a$h$h'
+                'b',
+            selection: const TextSelection.collapsed(offset: 3),
+          ),
+        );
+        expect(
+          search(tester),
+          const TextEditingValue(
+            text: 'ab',
+            selection: TextSelection.collapsed(offset: 1),
+          ),
+          reason: 'U+${c.toRadixString(16)}',
+        );
+      }
+    }, variant: both);
+
+    testWidgets('text that an input method composes, and a selection, stay as '
+        'they are', (tester) async {
+      await picker(tester);
+      for (final value in const [
+        TextEditingValue(
+          text: 'a´',
+          selection: TextSelection.collapsed(offset: 2),
+          composing: TextRange(start: 1, end: 2),
+        ),
+        TextEditingValue(
+          text: 'xにほんy',
+          selection: TextSelection.collapsed(offset: 2),
+          composing: TextRange(start: 1, end: 4),
+        ),
+        TextEditingValue(
+          text: 'xにほんy',
+          selection: TextSelection(baseOffset: 4, extentOffset: 1),
+          composing: TextRange(start: 1, end: 4),
+        ),
+        TextEditingValue(
+          text: '👩‍👩‍👧 \u{E9}e\u0301',
+          selection: TextSelection(baseOffset: 0, extentOffset: 8),
+        ),
+      ]) {
+        await send(tester, value);
+        expect(search(tester), value);
+      }
+    }, variant: both);
+
+    testWidgets('text pasted with a tab or a line break still finds its item', (
+      tester,
+    ) async {
+      final app = await picker(
+        tester,
+        copies: const ['one\ttwo', 'three\r\nfour', 'newest'],
+      );
+      for (final (text, item) in const [
+        ('one\ttwo', 'one\ttwo'),
+        ('three\r\nfour', 'three\r\nfour'),
+        ('newest\n', 'newest'),
+      ]) {
+        await type(tester, '');
+        await paste(tester, text);
+        expect(search(tester).text, text.replaceAll('\n', ''));
+        expect(find.text('1 match'), findsOneWidget, reason: text);
+        await press(tester, LogicalKeyboardKey.enter);
+        expect(pasted(app).last, item);
+        await app.openPicker();
+      }
+    }, variant: both);
+  });
 }
