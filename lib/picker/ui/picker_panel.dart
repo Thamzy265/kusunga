@@ -302,15 +302,20 @@ class _PickerPanelState extends State<PickerPanel>
     LogicalKeyboardKey.digit9,
   ];
 
+  /// While an input method is composing text, its keys are not ours. A Mac
+  /// accent that waits for its letter (Option+E) counts as well: macOS finishes
+  /// it with the next key, then sends that key's command, so Esc and Enter also
+  /// come as [_EscAction] and [_SearchField.onEnter].
+  bool get _composing {
+    final composing = _text.value.composing;
+    return composing.isValid && !composing.isCollapsed;
+  }
+
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
     final repeat = event is KeyRepeatEvent;
-    // While an input method is composing text, its keys are not ours.
-    final composing = _text.value.composing;
-    if (composing.isValid && !composing.isCollapsed) {
-      return KeyEventResult.ignored;
-    }
+    if (_composing) return KeyEventResult.ignored;
 
     if (key == LogicalKeyboardKey.tab) {
       // ⌃Tab and ⌃⇧Tab switch tabs (with two tabs, both go to the other one);
@@ -457,11 +462,22 @@ class _PickerPanelState extends State<PickerPanel>
                 ),
               ),
             ),
-            _SearchField(
-              controller: _text,
-              node: _node,
-              onChanged: _onQuery,
-              snippets: _snippetsTab,
+            Actions(
+              actions: {
+                DismissIntent: _EscAction(
+                  composing: () => _composing,
+                  close: () => unawaited(_controller.closePicker()),
+                ),
+              },
+              child: _SearchField(
+                controller: _text,
+                node: _node,
+                onChanged: _onQuery,
+                onEnter: _controller.isMac
+                    ? () => _pasteAt(_selectedIndex)
+                    : null,
+                snippets: _snippetsTab,
+              ),
             ),
             Divider(height: 1, thickness: 1, color: t.border),
             Expanded(child: body),
@@ -525,17 +541,32 @@ class _PickerPanelState extends State<PickerPanel>
   }
 }
 
+class _EscAction extends DismissAction {
+  _EscAction({required this.composing, required this.close});
+
+  final bool Function() composing;
+  final VoidCallback close;
+
+  @override
+  bool isEnabled(DismissIntent intent) => !composing();
+
+  @override
+  void invoke(DismissIntent intent) => close();
+}
+
 class _SearchField extends StatelessWidget {
   const _SearchField({
     required this.controller,
     required this.node,
     required this.onChanged,
+    required this.onEnter,
     required this.snippets,
   });
 
   final TextEditingController controller;
   final FocusNode node;
   final ValueChanged<String> onChanged;
+  final VoidCallback? onEnter;
   final bool snippets;
 
   @override
@@ -564,6 +595,7 @@ class _SearchField extends StatelessWidget {
           autofocus: true,
           maxLines: 1,
           onChanged: onChanged,
+          onEditingComplete: onEnter,
           style: KusungaTokens.body.copyWith(color: t.text),
           cursorColor: t.focus,
           decoration: InputDecoration(

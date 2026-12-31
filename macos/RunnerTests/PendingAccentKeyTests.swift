@@ -1,5 +1,6 @@
 import Carbon.HIToolbox
 import Cocoa
+import FlutterMacOS
 import XCTest
 
 @testable import Kusunga
@@ -391,8 +392,42 @@ class PendingAccentKeyTests: XCTestCase {
     window.pendingAccentKeys = keys
     window.contentView!.addSubview(view)
     XCTAssertTrue(window.makeFirstResponder(view))
-    view.realContext = NSTextInputContext(client: view)
+    try withRealKeys(in: window) { press in
+      let dead = try accentKeys()
+      try XCTSkipIf(dead.isEmpty, "this keyboard layout has no Option accent")
+      for deadKey in dead {
+        for (letter, name) in [("q", "quit"), ("w", "close"), ("h", "hide"), ("m", "minimise")] {
+          let what = "Option key \(deadKey), then Cmd+\(letter)"
+          (view.text, view.marked, view.keysTaken) = ("caf", "", 0)
+          (target.done, target.textWhenDone) = ([], [])
+          view.realContext!.activate()
+          try press(deadKey, .maskAlternate)
+          // Not a skip: the layout has an accent here, so no accent means that
+          // this test no longer reaches the text input (the private names in
+          // KeyApp and KeyWindow) and proves nothing.
+          guard view.hasMarkedText() else { return XCTFail("\(what): no accent is pending") }
+          let accent = view.marked
 
+          try press(keyCode(letter), .maskCommand)
+          XCTAssertEqual(target.done, [name], "\(what): the first press")
+          XCTAssertEqual(target.textWhenDone, ["caf" + accent], "\(what): the accent is kept")
+          XCTAssertEqual(view.keysTaken, 0, "\(what): Flutter must not get the key as well")
+          XCTAssertFalse(view.hasMarkedText(), what)
+
+          // Nothing of the accent is left to join the next letter.
+          try press(keyCode("a"), [])
+          XCTAssertEqual(view.text, "caf" + accent + "a", "\(what), then a")
+          XCTAssertEqual(target.done, [name], "\(what): once")
+        }
+      }
+    }
+  }
+
+  /// Sends real key events through the app to [window], which is not shown.
+  private func withRealKeys(
+    in window: NSWindow, _ body: ((UInt16, CGEventFlags) throws -> Void) throws -> Void
+  ) throws {
+    view.realContext = NSTextInputContext(client: view)
     let app = NSApplication.shared
     let (appClass, appMenu): (AnyClass, NSMenu?) = (object_getClass(app)!, app.mainMenu)
     app.mainMenu = menu  // A key that gets past the window ends here.
@@ -410,37 +445,70 @@ class PendingAccentKeyTests: XCTestCase {
       app.sendEvent(try XCTUnwrap(NSEvent(cgEvent: event)))
     }
 
-    let dead = try accentKeys()
-    try XCTSkipIf(dead.isEmpty, "this keyboard layout has no Option accent")
-    for deadKey in dead {
-      for (letter, name) in [("q", "quit"), ("w", "close"), ("h", "hide"), ("m", "minimise")] {
-        let what = "Option key \(deadKey), then Cmd+\(letter)"
-        (view.text, view.marked, view.keysTaken) = ("caf", "", 0)
-        (target.done, target.textWhenDone) = ([], [])
-        view.realContext!.activate()
-        try press(deadKey, .maskAlternate)
-        // Not a skip: the layout has an accent here, so no accent means that
-        // this test no longer reaches the text input (the private names in
-        // KeyApp and KeyWindow) and proves nothing.
-        guard view.hasMarkedText() else { return XCTFail("\(what): no accent is pending") }
-        let accent = view.marked
+    try body(press)
+  }
 
-        try press(keyCode(letter), .maskCommand)
-        XCTAssertEqual(target.done, [name], "\(what): the first press")
-        XCTAssertEqual(target.textWhenDone, ["caf" + accent], "\(what): the accent is kept")
-        XCTAssertEqual(view.keysTaken, 0, "\(what): Flutter must not get the key as well")
-        XCTAssertFalse(view.hasMarkedText(), what)
-
-        // Nothing of the accent is left to join the next letter.
-        try press(keyCode("a"), [])
-        XCTAssertEqual(view.text, "caf" + accent + "a", "\(what), then a")
-        XCTAssertEqual(target.done, [name], "\(what): once")
+  /// The picker's window. Flutter shows the search field, which takes the
+  /// keyboard, while the window changes to the picker's shape.
+  private func pickerWindow(searchField: Bool) -> (KeyWindow, PickerWindowController) {
+    let window = KeyWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 800, height: 632), styleMask: [.titled],
+      backing: .buffered, defer: true)
+    window.pendingAccentKeys = keys
+    let flutter = FlutterViewController()
+    window.contentViewController = flutter
+    if searchField {
+      var token: NSObjectProtocol?
+      token = NotificationCenter.default.addObserver(
+        forName: NSView.frameDidChangeNotification, object: flutter.view, queue: nil
+      ) { [unowned self] _ in
+        guard let observer = token else { return }
+        NotificationCenter.default.removeObserver(observer)
+        token = nil
+        flutter.view.addSubview(self.view)
+        window.makeFirstResponder(self.view)
       }
     }
+    return (
+      window, PickerWindowController(window: window, viewController: flutter, activateApp: {})
+    )
+  }
+
+  /// M1.15 F2: showing the picker took the keyboard from its search field. An
+  /// accent was then not drawn, and the first Cmd+Q did nothing.
+  func testThePickerLeavesTheKeyboardWithItsSearchField() throws {
+    let (window, picker) = pickerWindow(searchField: true)
+    picker.enterPicker(target: nil)
+    XCTAssertTrue(
+      window.firstResponder === view, "\(String(describing: window.firstResponder))")
+    picker.retakeKeyboard()  // The app the picker came from quit.
+    XCTAssertTrue(window.firstResponder === view, "asked for the keyboard again")
+
+    let dead = try accentKeys()
+    try XCTSkipIf(dead.isEmpty, "this keyboard layout has no Option accent")
+    try withRealKeys(in: window) { press in
+      (view.text, view.marked) = ("", "")
+      view.realContext!.activate()
+      try press(dead[0], .maskAlternate)
+      XCTAssertTrue(view.hasMarkedText(), "the accent is in the search field")
+      try press(keyCode("q"), .maskCommand)
+      XCTAssertEqual(target.done, ["quit"], "the first press")
+    }
+  }
+
+  /// Without a text field Flutter's view must get the keyboard, or no key
+  /// works in the picker (M1.3 B1).
+  func testThePickerGivesFlutterTheKeyboardWhenNoFieldHasIt() {
+    let (window, picker) = pickerWindow(searchField: false)
+    window.makeFirstResponder(nil)
+    picker.enterPicker(target: nil)
+    XCTAssertTrue(
+      window.firstResponder === window.contentViewController!.view,
+      "\(String(describing: window.firstResponder))")
   }
 }
 
-/// The window that has the keyboard in testRealKeysThroughTheApp.
+/// The window that has the keyboard in the tests with real keys.
 private weak var windowWithKeyboard: NSWindow?
 
 /// AppKit's own questions (private names) about the window that has the
@@ -454,4 +522,8 @@ private class KeyApp: NSApplication {
 private class KeyWindow: MainFlutterWindow {
   @objc(_hasActiveAppearance) func looksActive() -> Bool { true }
   @objc(_allowsActiveInputContext) func takesText() -> Bool { true }
+  // Never shown, also when the picker's code asks for it.
+  override func makeKeyAndOrderFront(_ sender: Any?) {}
+  override func orderFront(_ sender: Any?) {}
+  override func orderOut(_ sender: Any?) {}
 }

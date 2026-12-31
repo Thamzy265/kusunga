@@ -89,6 +89,7 @@ final class PickerWindowController {
 
   private let window: NSWindow
   private let viewController: FlutterViewController
+  private let activateApp: () -> Void
   private var saved: Saved?
 
   private(set) var mode = Mode.normal
@@ -97,9 +98,13 @@ final class PickerWindowController {
   /// back).
   private(set) var manageWasVisible = false
 
-  init(window: NSWindow, viewController: FlutterViewController) {
+  init(
+    window: NSWindow, viewController: FlutterViewController,
+    activateApp: @escaping () -> Void = PickerWindowController.activateKusunga
+  ) {
     self.window = window
     self.viewController = viewController
+    self.activateApp = activateApp
   }
 
   private func screenFrame() -> NSRect {
@@ -164,9 +169,16 @@ final class PickerWindowController {
 
   /// Makes Kusunga active, the window key, and the Flutter view the first
   /// responder (a changed window style can drop it).
+  ///
+  /// A text field that has the keyboard keeps it. Flutter gives it to the
+  /// search field while the window takes the picker's shape, and only there can
+  /// macOS show an accent that waits for its letter: with the keyboard at the
+  /// Flutter view the accent was not drawn, and the first Cmd+Q after it did
+  /// nothing (M1.15 F2).
   private func takeKeyboard() {
-    PickerWindowController.activateKusunga()
+    activateApp()
     window.makeKeyAndOrderFront(nil)
+    if window.firstResponder is NSTextInputClient { return }
     window.makeFirstResponder(viewController.view)
   }
 
