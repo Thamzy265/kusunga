@@ -89,6 +89,7 @@ final class PickerWindowController {
 
   private let window: NSWindow
   private let viewController: FlutterViewController
+  private let activateApp: () -> Void
   private var saved: Saved?
 
   private(set) var mode = Mode.normal
@@ -97,9 +98,13 @@ final class PickerWindowController {
   /// back).
   private(set) var manageWasVisible = false
 
-  init(window: NSWindow, viewController: FlutterViewController) {
+  init(
+    window: NSWindow, viewController: FlutterViewController,
+    activateApp: @escaping () -> Void = PickerWindowController.activateKusunga
+  ) {
     self.window = window
     self.viewController = viewController
+    self.activateApp = activateApp
   }
 
   private func screenFrame() -> NSRect {
@@ -164,9 +169,16 @@ final class PickerWindowController {
 
   /// Makes Kusunga active, the window key, and the Flutter view the first
   /// responder (a changed window style can drop it).
+  ///
+  /// A text field that has the keyboard keeps it. Flutter gives it to the
+  /// search field, most often while the window takes the picker's shape, and
+  /// only there can macOS show an accent that waits for its letter: with the
+  /// keyboard at the Flutter view the accent was not drawn, and the first Cmd+Q
+  /// after it did nothing (M1.15 F2).
   private func takeKeyboard() {
-    PickerWindowController.activateKusunga()
+    activateApp()
     window.makeKeyAndOrderFront(nil)
+    if window.firstResponder is NSTextInputClient { return }
     window.makeFirstResponder(viewController.view)
   }
 
@@ -197,7 +209,16 @@ final class PickerWindowController {
     saveIfNeeded()
     mode = .picker
     window.ignoresMouseEvents = false
+    let field = window.firstResponder as? (NSView & NSTextInputClient)
     applySmallShape(frame: PickerGeometry.pickerFrame(in: screenFrame()))
+    // Flutter can have shown the search field already, and then the changed
+    // window style dropped it. Not if it is gone, or if a field has the
+    // keyboard by now.
+    if let field = field, field.window === window,
+      !(window.firstResponder is NSTextInputClient)
+    {
+      window.makeFirstResponder(field)
+    }
     takeKeyboard()
     retryTakingKeyboard(target: target)
   }

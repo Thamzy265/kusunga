@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import '../../history/ui/history_row.dart' show RowMove;
 import '../../history/ui/text_display.dart';
 import '../../theme/tokens.dart';
+import '../../ui/answer_once.dart';
 import '../../ui/focus_order.dart';
 import '../snippet.dart';
 import '../snippet_service.dart';
@@ -774,31 +775,37 @@ class _SnippetRowState extends State<SnippetRow> {
           _RowAction.down => widget.onMoveDown(),
           _RowAction.delete => widget.onDelete(),
         },
-        itemBuilder: (context) => [
-          const PopupMenuItem(value: _RowAction.copy, child: Text('Copy')),
-          PopupMenuItem(
-            value: _RowAction.edit,
-            enabled: editable,
-            child: const Text('Edit'),
-          ),
-          if (!widget.isFirst)
-            PopupMenuItem(
-              value: _RowAction.up,
-              enabled: editable,
-              child: const Text('Move up'),
-            ),
-          if (!widget.isLast)
-            PopupMenuItem(
-              value: _RowAction.down,
-              enabled: editable,
-              child: const Text('Move down'),
-            ),
-          PopupMenuItem(
-            value: _RowAction.delete,
-            enabled: editable,
-            child: const Text('Delete'),
-          ),
-        ],
+        // Pressed twice: no items, so no second menu.
+        itemBuilder: (context) => !isOnTop(context)
+            ? const []
+            : [
+                const AnswerOnceMenuItem(
+                  value: _RowAction.copy,
+                  child: Text('Copy'),
+                ),
+                AnswerOnceMenuItem(
+                  value: _RowAction.edit,
+                  enabled: editable,
+                  child: const Text('Edit'),
+                ),
+                if (!widget.isFirst)
+                  AnswerOnceMenuItem(
+                    value: _RowAction.up,
+                    enabled: editable,
+                    child: const Text('Move up'),
+                  ),
+                if (!widget.isLast)
+                  AnswerOnceMenuItem(
+                    value: _RowAction.down,
+                    enabled: editable,
+                    child: const Text('Move down'),
+                  ),
+                AnswerOnceMenuItem(
+                  value: _RowAction.delete,
+                  enabled: editable,
+                  child: const Text('Delete'),
+                ),
+              ],
       ),
     );
 

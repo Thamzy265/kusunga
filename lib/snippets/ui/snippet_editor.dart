@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../../lifecycle/quit_guard.dart';
 import '../../theme/tokens.dart';
+import '../../ui/answer_once.dart';
 import '../snippet.dart';
 import '../snippet_service.dart';
 import '../snippet_shortcut.dart';
@@ -697,23 +698,6 @@ class _SnippetEditorState extends State<_SnippetEditor> implements UnsavedWork {
   }
 }
 
-/// A type in the menu. It is picked once: a second press before the next
-/// frame, or one after a quit has closed the menu, would close the editor or
-/// the quit question instead (R1).
-class _TypeItem extends PopupMenuItem<SnippetType> {
-  const _TypeItem({super.value, super.child});
-
-  @override
-  PopupMenuItemState<SnippetType, _TypeItem> createState() => _TypeItemState();
-}
-
-class _TypeItemState extends PopupMenuItemState<SnippetType, _TypeItem> {
-  @override
-  void handleTap() {
-    if (ModalRoute.of(context)!.isCurrent) super.handleTap();
-  }
-}
-
 /// The type: a button that opens a menu of the five types. Up and Down
 /// change the value while it has focus (UI spec, "Type field").
 class _TypeField extends StatefulWidget {
@@ -742,6 +726,16 @@ class _TypeFieldState extends State<_TypeField> {
     super.dispose();
   }
 
+  /// With a modifier, Enter is not for the menu: Cmd+Enter and Ctrl+Enter
+  /// go on to the editor and save, as from every other field (M1.15).
+  static bool get _modifierPressed {
+    final keys = HardwareKeyboard.instance;
+    return keys.isMetaPressed ||
+        keys.isControlPressed ||
+        keys.isAltPressed ||
+        keys.isShiftPressed;
+  }
+
   void _step(int by) {
     const all = SnippetType.values;
     final i = (all.indexOf(widget.value) + by).clamp(0, all.length - 1);
@@ -767,7 +761,7 @@ class _TypeFieldState extends State<_TypeField> {
       initialValue: widget.value,
       items: [
         for (final type in SnippetType.values)
-          _TypeItem(value: type, child: Text(type.label)),
+          AnswerOnceMenuItem(value: type, child: Text(type.label)),
       ],
     );
     if (picked != null && picked != widget.value) widget.onChanged(picked);
@@ -794,8 +788,9 @@ class _TypeFieldState extends State<_TypeField> {
             _step(1);
           } else if (key == LogicalKeyboardKey.arrowUp) {
             _step(-1);
-          } else if (key == LogicalKeyboardKey.enter ||
-              key == LogicalKeyboardKey.space) {
+          } else if ((key == LogicalKeyboardKey.enter ||
+                  key == LogicalKeyboardKey.space) &&
+              !_modifierPressed) {
             _open();
           } else {
             return KeyEventResult.ignored;

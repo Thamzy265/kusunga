@@ -89,7 +89,10 @@ void main() {
       await tester.tap(find.byTooltip('More options'));
       await tester.pumpAndSettle();
       final item = tester.widget<PopupMenuItem<Object?>>(
-        find.widgetWithText(PopupMenuItem<Object?>, 'Clear history'),
+        find.ancestor(
+          of: find.text('Clear history'),
+          matching: find.bySubtype<PopupMenuItem<Object?>>(),
+        ),
       );
       expect(item.enabled, isFalse);
     });

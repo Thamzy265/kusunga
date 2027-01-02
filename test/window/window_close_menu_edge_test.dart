@@ -77,9 +77,36 @@ void main() {
       r'func (validateMenuItem|validateUserInterfaceItem|performClose|'
       r'performKeyEquivalent)\b|\.performClose\(',
     );
-    for (final MapEntry(key: path, value: code) in _runnerSwift().entries) {
+    // The one exception (M1.15 F4): with an accent pending, the window does
+    // the menu item itself, and only an item that AppKit has just checked.
+    // PendingAccentKeyTests.swift shows that Close stays off when borderless.
+    const window = 'macos/Runner/MainFlutterWindow.swift';
+    const accents = 'macos/Runner/PendingAccentKeys.swift';
+    const override =
+        '  override func performKeyEquivalent(with event: NSEvent) -> Bool {\n'
+        '    pendingAccentKeys.perform(event, in: firstResponder) || '
+        'super.performKeyEquivalent(with: event)\n'
+        '  }\n';
+    const name = '#selector(NSWindow.performClose(_:))';
+    final runner = _runnerSwift();
+    expect(override.allMatches(runner[window]!), hasLength(1));
+    expect(name.allMatches(runner[accents]!), hasLength(1));
+    runner[window] = runner[window]!.replaceFirst(override, '');
+    runner[accents] = runner[accents]!.replaceFirst(name, '');
+    for (final MapEntry(key: path, value: code) in runner.entries) {
       expect(bypass.hasMatch(code), isFalse, reason: path);
     }
+    final find = _body(runner[accents]!, 'static func item(');
+    expect(
+      find.indexOf('menu.update()'),
+      inExclusiveRange(-1, find.indexOf('item.isEnabled')),
+      reason: 'AppKit checks the item before it is found',
+    );
+    expect(
+      'performActionForItem('.allMatches(runner[accents]!),
+      hasLength(1),
+      reason: 'only the item that was found is done',
+    );
   });
 
   test('Mac: only the picker window changes the window style, and only to '

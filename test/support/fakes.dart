@@ -328,6 +328,10 @@ class FakeFilePort implements FilePort {
   int saves = 0;
   int opens = 0;
   Completer<String?>? _openGate;
+  Completer<String?>? _saveGate;
+
+  /// The next save dialog answers only when the completer completes.
+  Completer<String?> holdSave() => _saveGate = Completer<String?>();
 
   /// The next open dialog answers only when the completer completes.
   Completer<String?> holdOpen() => _openGate = Completer<String?>();
@@ -336,6 +340,11 @@ class FakeFilePort implements FilePort {
   Future<String?> pickSavePath(String suggestedName) async {
     saves++;
     suggested = suggestedName;
+    final gate = _saveGate;
+    if (gate != null) {
+      _saveGate = null;
+      return gate.future;
+    }
     return savePath;
   }
 

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../../theme/tokens.dart';
+import '../../ui/answer_once.dart';
 import '../ignored_apps.dart';
 import '../shortcut_service.dart';
 import '../typed_shortcuts_port.dart';
@@ -119,6 +120,7 @@ class _IgnoredAppsEditorState extends State<IgnoredAppsEditor> {
   }
 
   Future<void> _addApp() async {
+    if (!isOnTop(context)) return; // Pressed twice: one dialog.
     final app = await showDialog<RunningApp>(
       context: context,
       builder: (context) => _ChooseAppDialog(service: _s),
@@ -300,7 +302,7 @@ class _ChooseAppDialogState extends State<_ChooseAppDialog> {
     ];
   }
 
-  void _choose(RunningApp app) => Navigator.of(context).pop(app);
+  void _choose(RunningApp app) => answerOnce(context, app);
 
   void _enter() {
     for (final a in _shown) {
@@ -422,7 +424,7 @@ class _ChooseAppDialogState extends State<_ChooseAppDialog> {
     final framed = CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): () =>
-            Navigator.of(context).pop(),
+            answerOnce(context),
       },
       child: body,
     );

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../theme/tokens.dart';
+import '../../ui/answer_once.dart';
 import '../ignored_apps.dart';
 import '../shortcut_service.dart';
 import '../typed_shortcuts_port.dart';
@@ -62,6 +63,7 @@ class _TypedShortcutsSectionState extends State<TypedShortcutsSection> {
   final _switchNode = FocusNode(debugLabel: 'typed shortcuts switch');
   Timer? _startingTimer;
   var _showStarting = false;
+  var _explaining = false;
 
   ShortcutService get _s => widget.service;
 
@@ -131,10 +133,12 @@ class _TypedShortcutsSectionState extends State<TypedShortcutsSection> {
 
   /// The explanation card, before macOS's own prompt.
   Future<void> _explain() async {
+    if (_explaining) return; // The switch was pressed twice: one card.
+    _explaining = true;
     final go = await showDialog<bool>(
       context: context,
       builder: (context) => const _ExplanationCard(),
-    );
+    ).whenComplete(() => _explaining = false);
     if (!mounted) return;
     if (go == true) {
       await _s.requestPermission();
@@ -419,7 +423,7 @@ class _ExplanationCard extends StatelessWidget {
                 Semantics(
                   identifier: 'typed-shortcuts-card-not-now',
                   child: TextButton(
-                    onPressed: () => Navigator.of(context).pop(false),
+                    onPressed: () => answerOnce(context, false),
                     child: const Text('Not now'),
                   ),
                 ),
@@ -427,7 +431,7 @@ class _ExplanationCard extends StatelessWidget {
                   identifier: 'typed-shortcuts-card-continue',
                   child: FilledButton(
                     autofocus: true,
-                    onPressed: () => Navigator.of(context).pop(true),
+                    onPressed: () => answerOnce(context, true),
                     child: const Text('Continue'),
                   ),
                 ),

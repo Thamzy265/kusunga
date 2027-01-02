@@ -8,6 +8,7 @@ import '../../clipboard/clipboard_source.dart';
 import '../../privacy/ui/privacy_screen.dart' show pauseEndText;
 import '../../snippets/ui/snippet_editor.dart';
 import '../../theme/tokens.dart';
+import '../../ui/answer_once.dart';
 import '../../ui/close_at_zero.dart';
 import '../../ui/focus_order.dart';
 import '../clip_item.dart';
@@ -871,12 +872,14 @@ class _Header extends StatelessWidget {
             icon: Icon(Icons.more_horiz, color: t.text),
             onSelected: (_) => onClear(),
             onCanceled: onMenuCancelled,
+            // Pressed twice: no items, so no second menu.
             itemBuilder: (context) => [
-              PopupMenuItem<Object?>(
-                value: 'clear',
-                enabled: count > 0,
-                child: const Text('Clear history'),
-              ),
+              if (isOnTop(context))
+                AnswerOnceMenuItem<Object?>(
+                  value: 'clear',
+                  enabled: count > 0,
+                  child: const Text('Clear history'),
+                ),
             ],
           ),
         ),
@@ -1217,6 +1220,7 @@ Future<bool> showClearHistoryDialog(
   BuildContext context,
   HistoryService service,
 ) async {
+  if (!isOnTop(context)) return false; // Pressed twice: one dialog.
   final confirmed = await showDialog<bool>(
     context: context,
     builder: (context) => CloseAtZero(
@@ -1233,7 +1237,7 @@ Future<bool> showClearHistoryDialog(
         actions: [
           TextButton(
             autofocus: true,
-            onPressed: () => Navigator.of(context).pop(false),
+            onPressed: () => answerOnce(context, false),
             child: const Text('Cancel'),
           ),
           FilledButton(
@@ -1241,7 +1245,7 @@ Future<bool> showClearHistoryDialog(
               backgroundColor: KusungaTokens.of(context).danger,
               foregroundColor: KusungaTokens.of(context).surface,
             ),
-            onPressed: () => Navigator.of(context).pop(true),
+            onPressed: () => answerOnce(context, true),
             child: const Text('Clear history'),
           ),
         ],
